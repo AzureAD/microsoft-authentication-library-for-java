@@ -15,11 +15,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedKeyManager;
@@ -37,6 +40,7 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.Principal;
 import java.security.PrivateKey;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -202,6 +206,43 @@ class DefaultHttpClientManagedIdentityTest {
         when(unencodable.getEncoded()).thenThrow(new CertificateEncodingException("Invalid certificate"));
         assertThrows(CertificateException.class,
                 () -> manager.checkServerTrusted(new X509Certificate[]{unencodable}, "RSA"));
+    }
+
+    @Test
+    void hostnameVerifier_acceptsOnlyMatchingLeafCertificate() throws Exception {
+        HttpsURLConnection connection = mock(HttpsURLConnection.class);
+        X509Certificate legitCert = certificate(legitimate);
+        X509Certificate rogueCert = certificate(rogue);
+        DefaultHttpClientManagedIdentity.addTrustedCertificateThumbprint(connection, thumbprint(legitCert));
+
+        ArgumentCaptor<HostnameVerifier> verifierCaptor = ArgumentCaptor.forClass(HostnameVerifier.class);
+        verify(connection).setHostnameVerifier(verifierCaptor.capture());
+        HostnameVerifier verifier = verifierCaptor.getValue();
+
+        assertTrue(verifier.verify("unrelated-host", sessionWith(new Certificate[]{legitCert})));
+        assertTrue(verifier.verify("unrelated-host", sessionWith(new Certificate[]{legitCert, rogueCert})));
+
+        assertFalse(verifier.verify("unrelated-host", null));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(null)));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[0])));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[]{null})));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[]{rogueCert})));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[]{rogueCert, legitCert})));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[]{mock(Certificate.class)})));
+
+        SSLSession unverifiedSession = mock(SSLSession.class);
+        when(unverifiedSession.getPeerCertificates()).thenThrow(new SSLPeerUnverifiedException("Unverified"));
+        assertFalse(verifier.verify("unrelated-host", unverifiedSession));
+
+        X509Certificate unencodable = mock(X509Certificate.class);
+        when(unencodable.getEncoded()).thenThrow(new CertificateEncodingException("Invalid certificate"));
+        assertFalse(verifier.verify("unrelated-host", sessionWith(new Certificate[]{unencodable})));
+    }
+
+    private static SSLSession sessionWith(Certificate[] certificates) throws Exception {
+        SSLSession session = mock(SSLSession.class);
+        when(session.getPeerCertificates()).thenReturn(certificates);
+        return session;
     }
 
     private static DefaultHttpClientManagedIdentity client() {

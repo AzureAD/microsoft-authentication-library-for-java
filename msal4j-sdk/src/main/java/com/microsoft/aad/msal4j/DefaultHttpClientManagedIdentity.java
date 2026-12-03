@@ -3,8 +3,8 @@
 
 package com.microsoft.aad.msal4j;
 
-import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -13,12 +13,13 @@ import java.net.URL;
 import java.net.URLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
-import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.security.KeyManagementException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 
@@ -27,14 +28,6 @@ import java.security.cert.X509Certificate;
  * The Service Fabric flow requires HTTPS, an exact server certificate pin, and no redirects.
  */
 class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
-
-    public static final HostnameVerifier ALL_HOSTS_ACCEPT_HOSTNAME_VERIFIER = new HostnameVerifier() {
-        @SuppressWarnings("BadHostnameVerifier")
-        @Override
-        public boolean verify(String hostname, SSLSession session) {
-            return true; // Allow all hostnames, however the TrustManager created later on will only trust a certificate with a specific thumbprint.
-        }
-    };
 
     DefaultHttpClientManagedIdentity(Proxy proxy, SSLSocketFactory sslSocketFactory, Integer connectTimeout, Integer readTimeout) {
         super(proxy, sslSocketFactory, connectTimeout, readTimeout);
@@ -109,8 +102,7 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
 
                 // Only the leaf is authenticated by proof of private-key possession during TLS.
                 try {
-                    MessageDigest messageDigest = MessageDigest.getInstance("SHA-1"); // CodeQL [SM05136] Service Fabric supplies SHA-1 certificate thumbprints.
-                    if (!MessageDigest.isEqual(expectedThumbprint, messageDigest.digest(certificates[0].getEncoded()))) {
+                    if (!matchesThumbprint(certificates[0], expectedThumbprint)) {
                         throw new CertificateException("Thumbprint of the server leaf certificate did not match the expected thumbprint.");
                     }
                 } catch (NoSuchAlgorithmException e) {
@@ -130,8 +122,27 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
         }
 
         httpsUrlConnection.setSSLSocketFactory(sslSocketFactory);
-        // CodeQL [SM03767] Exact leaf-certificate pinning authenticates Service Fabric independently of its hostname.
-        httpsUrlConnection.setHostnameVerifier(ALL_HOSTS_ACCEPT_HOSTNAME_VERIFIER);
+        // Service Fabric authenticates the peer by exact leaf-certificate pin rather than hostname.
+        httpsUrlConnection.setHostnameVerifier((hostname, session) -> {
+            if (session == null) {
+                return false;
+            }
+            try {
+                Certificate[] peerCertificates = session.getPeerCertificates();
+                return peerCertificates != null
+                        && peerCertificates.length > 0
+                        && peerCertificates[0] instanceof X509Certificate
+                        && matchesThumbprint((X509Certificate) peerCertificates[0], expectedThumbprint);
+            } catch (SSLPeerUnverifiedException | CertificateEncodingException | NoSuchAlgorithmException e) {
+                return false;
+            }
+        });
+    }
+
+    private static boolean matchesThumbprint(X509Certificate certificate, byte[] expectedThumbprint)
+            throws CertificateEncodingException, NoSuchAlgorithmException {
+        MessageDigest messageDigest = MessageDigest.getInstance("SHA-1"); // CodeQL [SM05136] Service Fabric supplies SHA-1 certificate thumbprints.
+        return MessageDigest.isEqual(expectedThumbprint, messageDigest.digest(certificate.getEncoded()));
     }
 
     private static byte[] parseCertificateThumbprint(String certificateThumbprint) {
