@@ -19,14 +19,12 @@ import javax.net.ssl.X509TrustManager;
 import java.security.KeyManagementException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 
 /** An extension for the default HttpClient which is meant to perform any extra HTTP behavior needed for a managed identity flow.
  * <p>
- * The Service Fabric flow requires HTTPS and a configured server certificate thumbprint.
+ * The Service Fabric flow requires HTTPS, an exact server certificate pin, and no redirects.
  */
 class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
 
@@ -54,6 +52,11 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
         if (StringHelper.isNullOrBlank(thumbprint)) {
             throw new SSLException("[Managed Identity] IDENTITY_SERVER_THUMBPRINT must be configured for Service Fabric managed identity.");
         }
+        try {
+            parseCertificateThumbprint(thumbprint);
+        } catch (IllegalArgumentException e) {
+            throw new SSLException("[Managed Identity] IDENTITY_SERVER_THUMBPRINT is invalid for Service Fabric managed identity.", e);
+        }
 
         URLConnection connection;
 
@@ -70,11 +73,7 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
         HttpsURLConnection httpsConnection = (HttpsURLConnection) connection;
         httpsConnection.setConnectTimeout(connectTimeout);
         httpsConnection.setReadTimeout(readTimeout);
-
-        if (sslSocketFactory != null) {
-            httpsConnection.setSSLSocketFactory(sslSocketFactory);
-        }
-
+        httpsConnection.setInstanceFollowRedirects(false);
         addTrustedCertificateThumbprint(httpsConnection, thumbprint);
         return httpsConnection;
     }
@@ -85,17 +84,11 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
      * the specified thumbprint only.
      *
      * @param httpsUrlConnection The https url connection to configure
-     * @param certificateThumbprint The thumbprint of the certificate
+     * @param certificateThumbprint The SHA-1 thumbprint of the leaf certificate, optionally separated by colons or whitespace
      */
     public static void addTrustedCertificateThumbprint(HttpsURLConnection httpsUrlConnection,
                                                        String certificateThumbprint) {
-        //We expect the connection to work against a specific server side certificate only, so it's safe to disable the
-        // host name verification.
-
-        // CodeQL [SM03767] False positive: the TrustManager created later on will only trust a certificate with a specific thumbprint.
-        if (httpsUrlConnection.getHostnameVerifier() != ALL_HOSTS_ACCEPT_HOSTNAME_VERIFIER) {
-            httpsUrlConnection.setHostnameVerifier(ALL_HOSTS_ACCEPT_HOSTNAME_VERIFIER); // CodeQL [SM03767] We expect the connection to work against a specific server side certificate only, so it's safe to disable the host name verification.
-        }
+        final byte[] expectedThumbprint = parseCertificateThumbprint(certificateThumbprint);
 
         // Create a Trust manager that trusts only certificate with specified thumbprint.
         TrustManager[] certificateTrust = new TrustManager[]{new X509TrustManager() {
@@ -110,17 +103,19 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
 
             public void checkServerTrusted(X509Certificate[] certificates, String authenticationType)
                     throws CertificateException {
-                if (certificates == null || certificates.length == 0) {
+                if (certificates == null || certificates.length == 0 || certificates[0] == null) {
                     throw new CertificateException("Did not receive any certificate from the server.");
                 }
 
-                for (X509Certificate x509Certificate : certificates) {
-                    String sslCertificateThumbprint = extractCertificateThumbprint(x509Certificate);
-                    if (certificateThumbprint.equalsIgnoreCase(sslCertificateThumbprint)) {
-                        return;
+                // Only the leaf is authenticated by proof of private-key possession during TLS.
+                try {
+                    MessageDigest messageDigest = MessageDigest.getInstance("SHA-1"); // CodeQL [SM05136] Service Fabric supplies SHA-1 certificate thumbprints.
+                    if (!MessageDigest.isEqual(expectedThumbprint, messageDigest.digest(certificates[0].getEncoded()))) {
+                        throw new CertificateException("Thumbprint of the server leaf certificate did not match the expected thumbprint.");
                     }
+                } catch (NoSuchAlgorithmException e) {
+                    throw new CertificateException("SHA-1 is unavailable for certificate thumbprint validation.", e);
                 }
-                throw new RuntimeException("Thumbprint of certificates received did not match the expected thumbprint.");
             }
         }
         };
@@ -131,41 +126,26 @@ class DefaultHttpClientManagedIdentity extends DefaultHttpClient {
             sslContext.init(null, certificateTrust, null);
             sslSocketFactory = sslContext.getSocketFactory();
         } catch (NoSuchAlgorithmException | KeyManagementException e) {
-            throw new RuntimeException("Error Creating SSL Context", e);
+            throw new IllegalStateException("Error creating pinned SSL context.", e);
         }
 
-        // Pin the connection to a specific certificate with specified thumbprint.
-        if (httpsUrlConnection.getSSLSocketFactory() != sslSocketFactory) {
-            httpsUrlConnection.setSSLSocketFactory(sslSocketFactory);
-        }
+        httpsUrlConnection.setSSLSocketFactory(sslSocketFactory);
+        // CodeQL [SM03767] Exact leaf-certificate pinning authenticates Service Fabric independently of its hostname.
+        httpsUrlConnection.setHostnameVerifier(ALL_HOSTS_ACCEPT_HOSTNAME_VERIFIER);
     }
 
-    private static String extractCertificateThumbprint(Certificate certificate) {
-        try {
-            StringBuilder thumbprint = new StringBuilder();
-            MessageDigest messageDigest = MessageDigest.getInstance("SHA-1"); // CodeQL [SM05136] We cannot control what the server uses, and must continue to use SHA-1
-
-            byte[] encodedCertificate;
-
-            try {
-                encodedCertificate = certificate.getEncoded();
-            } catch (CertificateEncodingException e) {
-                throw new RuntimeException(e);
-            }
-
-            byte[] updatedDigest = messageDigest.digest(encodedCertificate);
-
-            for (byte b : updatedDigest) {
-                int unsignedByte = b & 0xff;
-
-                if (unsignedByte < 16) {
-                    thumbprint.append("0");
-                }
-                thumbprint.append(Integer.toHexString(unsignedByte));
-            }
-            return thumbprint.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new MsalClientException("NoSuchAlgorithmException when extracting certificate thumbprint: ", e.getMessage());
+    private static byte[] parseCertificateThumbprint(String certificateThumbprint) {
+        if (certificateThumbprint == null) {
+            throw new IllegalArgumentException("The server certificate thumbprint must be configured.");
         }
+        String normalized = certificateThumbprint.replaceAll("[:\\s]", "");
+        if (!normalized.matches("[0-9a-fA-F]{40}")) {
+            throw new IllegalArgumentException("The server certificate thumbprint must contain exactly 40 hexadecimal digits.");
+        }
+        byte[] thumbprint = new byte[20];
+        for (int i = 0; i < thumbprint.length; i++) {
+            thumbprint[i] = (byte) Integer.parseInt(normalized.substring(i * 2, i * 2 + 2), 16);
+        }
+        return thumbprint;
     }
 }
