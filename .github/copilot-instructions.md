@@ -160,6 +160,7 @@ MSAL4J supports multiple authentication flows, each with a public `*Parameters` 
 - **Parameters**: `ManagedIdentityParameters` - For Azure resources (VMs, App Service, Functions)
 - **Internal**: `ManagedIdentityRequest` → `AcquireTokenByManagedIdentitySupplier`
 - **Key Classes**: `ManagedIdentitySource` implementations (`IMDSManagedIdentitySource`, `AppServiceManagedIdentitySource`, etc.)
+- **Service Fabric TLS**: `DefaultHttpClientManagedIdentity` requires HTTPS and a configured `IDENTITY_SERVER_THUMBPRINT` from the shared managed-identity environment-variable provider, pins only the leaf certificate using constant-time SHA-1 digest comparison (accepting optional colons/whitespace and failing closed on malformed pins), and disables automatic redirects. Exact leaf pinning intentionally replaces CA/hostname validation for Service Fabric; never accept a pin from an auxiliary peer-supplied certificate or fall back to unpinned TLS or plain HTTP.
 
 ### Common Flows (All Application Types)
 
