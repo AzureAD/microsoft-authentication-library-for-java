@@ -216,7 +216,8 @@ class MlDsaCertificateTest {
                         verifier.update(jwt.getSigningInput());
                         assertTrue(verifier.verify(jwt.getSignature().decode()));
                         ids.add(jwt.getJWTClaimsSet().getJWTID());
-                        return TestHelper.expectedResponse(200, TestHelper.getSuccessfulTokenResponse(new HashMap<>()));
+                        return new HttpResponse().statusCode(200).body(
+                                "{\"access_token\":\"test-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
                     }).build();
             Set<String> scopes = Collections.singleton("resource/.default");
             ClientCredentialParameters parameters = ClientCredentialParameters.builder(scopes).build();
