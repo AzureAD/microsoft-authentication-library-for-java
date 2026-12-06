@@ -10,6 +10,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class ClientCertificate implements IClientCertificate {
@@ -19,6 +20,7 @@ final class ClientCertificate implements IClientCertificate {
     private final PrivateKey privateKey;
 
     private final List<X509Certificate> publicKeyCertificateChain;
+    private final String ecSignatureAlgorithm;
 
     ClientCertificate
             (PrivateKey privateKey, List<X509Certificate> publicKeyCertificateChain) {
@@ -26,9 +28,143 @@ final class ClientCertificate implements IClientCertificate {
             throw new NullPointerException("PrivateKey is null or empty");
         }
 
+        this.ecSignatureAlgorithm = resolveEcSignature(privateKey, publicKeyCertificateChain);
+        this.publicKeyCertificateChain = ecSignatureAlgorithm == null ? publicKeyCertificateChain :
+                new ArrayList<>(publicKeyCertificateChain);
         this.privateKey = privateKey;
+    }
 
-        this.publicKeyCertificateChain = publicKeyCertificateChain;
+    String ecSignatureAlgorithm() {
+        return ecSignatureAlgorithm;
+    }
+
+    private static String resolveEcSignature(PrivateKey key, List<X509Certificate> chain) {
+        if (chain == null || chain.isEmpty() || chain.get(0) == null) {
+            return null;
+        }
+        String publicAlgorithm = chain.get(0).getPublicKey().getAlgorithm();
+        if (!"EC".equalsIgnoreCase(publicAlgorithm) && !"ECDSA".equalsIgnoreCase(publicAlgorithm)) {
+            return null;
+        }
+
+        X509Certificate leaf = chain.get(0);
+        boolean[] usage = leaf.getKeyUsage();
+        if (usage != null && usage.length > 4 && usage[4] &&
+                !(usage.length > 0 && usage[0]) && !(usage.length > 1 && usage[1])) {
+            throw new IllegalArgumentException("EC key-agreement certificate cannot sign assertions");
+        }
+
+        try {
+            // Read the curve from the certificate's original SubjectPublicKeyInfo, not
+            // from provider-reconstructed EC parameters or the issuer certificate.
+            Der cert = new Der(leaf.getEncoded());
+            Der outer = cert.read(0x30);
+            Der tbs = outer.read(0x30);
+            if (tbs.peek() == 0xa0) {
+                tbs.read(0xa0);
+            }
+            for (int i = 0; i < 5; i++) {
+                tbs.skip();
+            }
+            Der spki = tbs.read(0x30);
+            Der algorithm = spki.read(0x30);
+            byte[] ecPublicKeyOid = {0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01};
+            if (!Arrays.equals(ecPublicKeyOid, algorithm.readBytes(0x06))) {
+                throw new IllegalArgumentException("Not an EC SubjectPublicKeyInfo");
+            }
+            byte[] curve = algorithm.readBytes(0x06);
+            if (!algorithm.empty()) {
+                throw new IllegalArgumentException("Invalid EC parameters");
+            }
+            String signingAlgorithm;
+            if (Arrays.equals(curve, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x03, 0x01, 0x07})) {
+                signingAlgorithm = "SHA256withECDSA";
+            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x22})) {
+                signingAlgorithm = "SHA384withECDSA";
+            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x23})) {
+                signingAlgorithm = "SHA512withECDSA";
+            } else {
+                throw new IllegalArgumentException("Unsupported EC certificate curve");
+            }
+
+            Signature signer = Signature.getInstance(signingAlgorithm);
+            signer.initSign(key);
+            byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
+            signer.update(challenge);
+            Signature verifier = Signature.getInstance(signingAlgorithm);
+            verifier.initVerify(leaf.getPublicKey());
+            verifier.update(challenge);
+            if (!verifier.verify(signer.sign())) {
+                throw new IllegalArgumentException("EC private key does not match certificate");
+            }
+            return signingAlgorithm;
+        } catch (GeneralSecurityException | java.io.IOException e) {
+            throw new IllegalArgumentException("Invalid EC certificate or private key", e);
+        }
+    }
+
+    private static final class Der {
+        private final byte[] data;
+        private int pos;
+        private final int end;
+
+        Der(byte[] data) {
+            this(data, 0, data.length);
+        }
+
+        private Der(byte[] data, int pos, int end) {
+            this.data = data;
+            this.pos = pos;
+            this.end = end;
+        }
+
+        int peek() throws java.io.IOException {
+            if (pos >= end) throw new java.io.IOException("Truncated DER");
+            return data[pos] & 0xff;
+        }
+
+        Der read(int tag) throws java.io.IOException {
+            if (peek() != tag) throw new java.io.IOException("Unexpected DER tag");
+            pos++;
+            int size = length();
+            Der result = new Der(data, pos, pos + size);
+            pos += size;
+            return result;
+        }
+
+        byte[] readBytes(int tag) throws java.io.IOException {
+            Der value = read(tag);
+            return Arrays.copyOfRange(data, value.pos, value.end);
+        }
+
+        void skip() throws java.io.IOException {
+            peek();
+            pos++;
+            int size = length();
+            pos += size;
+        }
+
+        boolean empty() {
+            return pos == end;
+        }
+
+        private int length() throws java.io.IOException {
+            if (pos >= end) throw new java.io.IOException("Truncated DER length");
+            int first = data[pos++] & 0xff;
+            int count = first & 0x7f;
+            if (first == 0x80 || (first > 0x80 && (count > 3 || count == 0 || pos + count > end))) {
+                throw new java.io.IOException("Invalid DER length");
+            }
+            int size = first < 0x80 ? first : 0;
+            if (first > 0x80) {
+                for (int i = 0; i < count; i++) size = (size << 8) | (data[pos++] & 0xff);
+                if (size < 128 || (count > 1 && size < (1 << (8 * (count - 1))))) {
+                    throw new java.io.IOException("Non-minimal DER length");
+                }
+            }
+            if (size > end - pos) throw new java.io.IOException("DER length exceeds input");
+            return size;
+        }
     }
 
     @Override
