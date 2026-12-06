@@ -4,6 +4,7 @@
 package com.microsoft.aad.msal4j;
 
 import java.security.*;
+import java.security.cert.X509Certificate;
 import java.util.Arrays;
 
 enum MlDsaProfile {
@@ -45,14 +46,14 @@ enum MlDsaProfile {
     }
 
     Signature signer(PrivateKey key) throws GeneralSecurityException {
-        return initialized(signature -> signature.initSign(key));
+        return initialized(signature -> signature.initSign(key), null);
     }
 
-    Signature verifier(PublicKey key) throws GeneralSecurityException {
-        return initialized(signature -> signature.initVerify(key));
+    Signature verifier(X509Certificate leaf) throws GeneralSecurityException {
+        return initialized(signature -> signature.initVerify(leaf.getPublicKey()), leaf);
     }
 
-    private Signature initialized(KeyInitializer initializer) throws GeneralSecurityException {
+    private Signature initialized(KeyInitializer initializer, X509Certificate leaf) throws GeneralSecurityException {
         try {
             Signature signature = Signature.getInstance(algorithm);
             initializer.init(signature);
@@ -65,6 +66,17 @@ enum MlDsaProfile {
                 generic = Signature.getInstance("ML-DSA");
             } catch (NoSuchAlgorithmException unavailable) {
                 namedFailure.addSuppressed(unavailable);
+                if (namedFailure instanceof NoSuchAlgorithmException && MlDsaCompanion.installed()
+                        && !hasDeclaredService()) {
+                    try {
+                        Signature signature = MlDsaCompanion.signature(algorithm);
+                        if (leaf == null) initializer.init(signature);
+                        else signature.initVerify(MlDsaCompanion.publicKey(leaf));
+                        return signature;
+                    } catch (LinkageError e) {
+                        throw new GeneralSecurityException("Incompatible ML-DSA companion dependency", e);
+                    }
+                }
                 throw namedFailure;
             }
             try {
@@ -79,5 +91,15 @@ enum MlDsaProfile {
 
     private interface KeyInitializer {
         void init(Signature signature) throws InvalidKeyException;
+    }
+
+    private boolean hasDeclaredService() {
+        // JCA can also throw NoSuchAlgorithmException when a declared service fails to load.
+        // That is a provider configuration/initialization error, not permission to export a key.
+        for (Provider provider : Security.getProviders()) {
+            if (provider.getService("Signature", algorithm) != null ||
+                    provider.getService("Signature", "ML-DSA") != null) return true;
+        }
+        return false;
     }
 }

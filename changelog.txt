@@ -1,5 +1,6 @@
 Unreleased
 ==========
+- Add non-shipping validation of an optional prebuilt SymCrypt companion for ML-DSA certificate credentials on older Java.
 - Support native ML-DSA-44/65/87 certificate client assertions through the existing certificate credential APIs on capable JCA providers.
 - Expand explicit OIDC issuer acceptance to known Microsoft hosts and, only for known Microsoft authorities, single-label regional hosts; reject cross-host CIAM mappings for known Microsoft authorities before publishing discovery endpoints.
 - Treat one optional terminal DNS root dot as the same host for built-in OIDC authority eligibility, without rewriting discovery URLs or changing issuer normalization.

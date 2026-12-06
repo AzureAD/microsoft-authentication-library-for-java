@@ -5,7 +5,11 @@ permissions:
 
 jobs:
   native-signing:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -15,13 +19,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          architecture: x64
       - name: Save capable test JVM
         shell: pwsh
-        run: '"MLDSA_JVM=$env:JAVA_HOME\bin\java.exe" >> $env:GITHUB_ENV'
+        run: |
+          $exe = if ($IsWindows) { 'bin/java.exe' } else { 'bin/java' }
+          "MLDSA_JVM=$(Join-Path $env:JAVA_HOME $exe)" >> $env:GITHUB_ENV
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '8'
+          architecture: x64
       - name: Verify ordinary build, native signing and the packaged JAR
         shell: pwsh
-        run: ./build/test-mldsa.ps1
+        run: ./build/test-mldsa.ps1 -PackagedOnly:$IsLinux
