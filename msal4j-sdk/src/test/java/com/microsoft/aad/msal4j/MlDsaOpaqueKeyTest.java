@@ -4,7 +4,10 @@
 package com.microsoft.aad.msal4j;
 
 import com.nimbusds.jwt.SignedJWT;
+import org.bouncycastle.jce.provider.X509CertificateObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.security.*;
 import java.security.cert.X509Certificate;
@@ -17,6 +20,8 @@ class MlDsaOpaqueKeyTest {
     static final class Handle implements PrivateKey {
         private final PrivateKey key;
         private final Provider backend;
+        private int initializations;
+        private boolean denySigning;
 
         Handle(PrivateKey key, Provider backend) {
             this.key = key;
@@ -28,31 +33,122 @@ class MlDsaOpaqueKeyTest {
         public byte[] getEncoded() { throw new AssertionError("Private key export attempted"); }
     }
 
-    public static final class HandleSigner extends SignatureSpi {
+    static final class PublicHandle implements PublicKey {
+        private final PublicKey key;
+        private final Provider backend;
+
+        PublicHandle(PublicKey key, Provider backend) {
+            this.key = key;
+            this.backend = backend;
+        }
+
+        public String getAlgorithm() { return "ML-DSA"; }
+        public String getFormat() { return null; }
+        public byte[] getEncoded() { return null; }
+    }
+
+    public static class HandleSigner extends SignatureSpi {
         private Signature signature;
+        private Handle handle;
 
         protected void engineInitSign(PrivateKey key) throws InvalidKeyException {
             if (!(key instanceof Handle)) throw new InvalidKeyException("Not a provider handle");
-            Handle handle = (Handle) key;
+            handle = (Handle) key;
+            handle.initializations++;
             if (handle.key == null) throw new InvalidKeyException("Handle access denied");
             try {
-                signature = Signature.getInstance(ALG, handle.backend);
+                signature = Signature.getInstance("ML-DSA", handle.backend);
             } catch (NoSuchAlgorithmException e) {
                 throw new InvalidKeyException(e);
             }
             signature.initSign(handle.key);
         }
 
-        protected void engineInitVerify(PublicKey ignored) throws InvalidKeyException {
-            throw new InvalidKeyException("Signing-only provider");
+        protected void engineInitVerify(PublicKey key) throws InvalidKeyException {
+            if (!(key instanceof PublicHandle)) throw new InvalidKeyException("Not a provider public key");
+            PublicHandle publicHandle = (PublicHandle) key;
+            try {
+                signature = Signature.getInstance("ML-DSA", publicHandle.backend);
+            } catch (NoSuchAlgorithmException e) {
+                throw new InvalidKeyException(e);
+            }
+            signature.initVerify(publicHandle.key);
         }
 
         protected void engineUpdate(byte b) throws SignatureException { signature.update(b); }
         protected void engineUpdate(byte[] b, int off, int len) throws SignatureException { signature.update(b, off, len); }
-        protected byte[] engineSign() throws SignatureException { return signature.sign(); }
-        protected boolean engineVerify(byte[] sig) { throw new UnsupportedOperationException(); }
+        protected byte[] engineSign() throws SignatureException {
+            if (handle.denySigning) throw new SignatureException("Operation denied");
+            return signature.sign();
+        }
+        protected boolean engineVerify(byte[] sig) throws SignatureException { return signature.verify(sig); }
         protected void engineSetParameter(String name, Object value) { throw new UnsupportedOperationException(); }
         protected Object engineGetParameter(String name) { throw new UnsupportedOperationException(); }
+    }
+
+    public static final class LockedSigner extends HandleSigner {
+        protected void engineInitSign(PrivateKey key) {
+            throw new ProviderException("Signing device locked");
+        }
+    }
+
+    @Test
+    void lockedDeviceDoesNotFallBackToGenericService() throws Exception {
+        MlDsaCertificateTest.requireCapableRuntime();
+        KeyPair pair = KeyPairGenerator.getInstance(ALG).generateKeyPair();
+        X509Certificate leaf = MlDsaCertificateTest.certificate(pair, pair, ALG);
+        Signature nativeSigner = Signature.getInstance(ALG);
+        nativeSigner.initSign(pair.getPrivate());
+        Handle handle = new Handle(pair.getPrivate(), nativeSigner.getProvider());
+        Provider locked = new Provider("MsalLockedMlDsa", 1.0, "Test-only, locked signing device") {};
+        locked.put("Signature." + ALG, LockedSigner.class.getName());
+        locked.put("Signature." + ALG + " SupportedKeyClasses", Handle.class.getName());
+        locked.put("Signature.ML-DSA", HandleSigner.class.getName());
+        locked.put("Signature.ML-DSA SupportedKeyClasses", Handle.class.getName());
+        Security.insertProviderAt(locked, 1);
+        try {
+            assertThrows(ProviderException.class, () -> ClientCredentialFactory.createFromCertificate(handle, leaf));
+            assertEquals(0, handle.initializations, "Do not switch services after a device error");
+        } finally {
+            Security.removeProvider(locked.getName());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ML-DSA-44,2420", "ML-DSA-65,3309", "ML-DSA-87,4627"})
+    void genericOnlyProviderSignsWithOriginalHandles(String algorithm, int bytes) throws Exception {
+        MlDsaCertificateTest.requireCapableRuntime();
+        KeyPair pair = KeyPairGenerator.getInstance(algorithm).generateKeyPair();
+        X509Certificate leaf = MlDsaCertificateTest.certificate(pair, pair, algorithm);
+        Signature nativeSigner = Signature.getInstance(algorithm);
+        nativeSigner.initSign(pair.getPrivate());
+        Provider backend = nativeSigner.getProvider();
+        Handle handle = new Handle(pair.getPrivate(), backend);
+        PublicHandle publicHandle = new PublicHandle(pair.getPublic(), backend);
+        X509Certificate providerLeaf = new X509CertificateObject(
+                org.bouncycastle.asn1.x509.Certificate.getInstance(leaf.getEncoded())) {
+            public PublicKey getPublicKey() { return publicHandle; }
+        };
+        Provider generic = new Provider("MsalGenericMlDsa", 1.0, "Test-only, generic service without aliases") {};
+        generic.put("Signature.ML-DSA", HandleSigner.class.getName());
+        generic.put("Signature.ML-DSA SupportedKeyClasses", Handle.class.getName() + "|" + PublicHandle.class.getName());
+        Security.addProvider(generic);
+        try {
+            ClientCertificate credential = (ClientCertificate) ClientCredentialFactory.createFromCertificate(handle, providerLeaf);
+            SignedJWT jwt = SignedJWT.parse(JwtHelper.buildJwt("client", credential, "aud", false, false).assertion());
+            assertEquals(algorithm, jwt.getHeader().getAlgorithm().getName());
+            assertEquals(bytes, jwt.getSignature().decode().length);
+            Signature verifier = MlDsaCertificateTest.independentVerifier(algorithm, leaf);
+            verifier.update(jwt.getSigningInput());
+            assertTrue(verifier.verify(jwt.getSignature().decode()));
+            assertEquals(2, handle.initializations); // key match and JWS used this very handle
+
+            handle.denySigning = true;
+            assertThrows(MsalClientException.class, () -> JwtHelper.buildJwt("client", credential, "aud", false, false));
+            assertEquals(3, handle.initializations, "Do not retry a signing operation after access is denied");
+        } finally {
+            Security.removeProvider(generic.getName());
+        }
     }
 
     @Test

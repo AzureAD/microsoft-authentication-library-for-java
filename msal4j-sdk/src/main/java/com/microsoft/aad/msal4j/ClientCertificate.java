@@ -41,6 +41,44 @@ final class ClientCertificate implements IClientCertificate {
             this.ecComponentBytes = ecComponentBytes;
             this.rawSignatureBytes = rawSignatureBytes;
         }
+
+        Signature signer(PrivateKey key) throws GeneralSecurityException {
+            return initialized(signature -> signature.initSign(key));
+        }
+
+        Signature verifier(PublicKey key) throws GeneralSecurityException {
+            return initialized(signature -> signature.initVerify(key));
+        }
+
+        private Signature initialized(KeyInitializer initializer) throws GeneralSecurityException {
+            try {
+                Signature signature = Signature.getInstance(jca);
+                initializer.init(signature);
+                return signature;
+            } catch (NoSuchAlgorithmException | InvalidKeyException namedFailure) {
+                if (rawSignatureBytes == 0) throw namedFailure;
+                // A provider may expose only the family service for this key. Let init select
+                // its provider; never export the key or retry update/sign/verify operations.
+                Signature generic;
+                try {
+                    generic = Signature.getInstance("ML-DSA");
+                } catch (NoSuchAlgorithmException unavailable) {
+                    namedFailure.addSuppressed(unavailable);
+                    throw namedFailure;
+                }
+                try {
+                    initializer.init(generic);
+                } catch (InvalidKeyException rejected) {
+                    if (rejected != namedFailure) rejected.addSuppressed(namedFailure);
+                    throw rejected;
+                }
+                return generic;
+            }
+        }
+
+        private interface KeyInitializer {
+            void init(Signature signature) throws InvalidKeyException;
+        }
     }
 
     private final SigningProfile profile;
@@ -96,12 +134,10 @@ final class ClientCertificate implements IClientCertificate {
             throw new IllegalArgumentException("Key-agreement certificate cannot sign assertions");
         }
         try {
-            Signature signer = Signature.getInstance(profile.jca);
-            signer.initSign(key);
+            Signature signer = profile.signer(key);
             byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
             signer.update(challenge);
-            Signature verifier = Signature.getInstance(profile.jca);
-            verifier.initVerify(leaf.getPublicKey());
+            Signature verifier = profile.verifier(leaf.getPublicKey());
             verifier.update(challenge);
             if (!verifier.verify(signer.sign())) {
                 throw new IllegalArgumentException(profile.jose + " private key does not match certificate");

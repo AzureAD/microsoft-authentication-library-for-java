@@ -67,6 +67,11 @@ complete JWS input with pure ML-DSA and an empty context, as specified by
 signature and SHA-256 leaf thumbprint use unpadded base64url. There is no
 RSA fallback and no additional provider shipped by MSAL.
 
+A provider may expose a parameter-set-specific `Signature` service or only
+`Signature.ML-DSA`; customers need not register aliases. The leaf still
+determines the JOSE algorithm. MSAL passes the original key to JCA and does
+not retry a signing operation after provider selection.
+
 Java 8 remains the SDK baseline. OpenJDK added ML-DSA in Java 24; provider,
 JDK update and key encoding matter, especially for `KeyStore.getInstance("PKCS12")`.
 The PKCS#12 overload requires exactly one recoverable private-key entry,

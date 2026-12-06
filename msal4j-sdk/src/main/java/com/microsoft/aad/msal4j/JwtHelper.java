@@ -67,8 +67,7 @@ final class JwtHelper {
             // Create signature
             String dataToSign = encodedHeader + "." + encodedPayload;
 
-            Signature sig = Signature.getInstance(profile.jca);
-            sig.initSign(credential.privateKey());
+            Signature sig = profile.signer(credential.privateKey());
             sig.update(dataToSign.getBytes(StandardCharsets.UTF_8));
             byte[] signatureBytes = sig.sign();
             if (profile.ecComponentBytes != 0) {
