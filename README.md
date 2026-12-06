@@ -18,7 +18,7 @@ The library supports the following Java environments:
 
 Current version - 1.26.1
 
-You can find the changes for each version in the [change log](https://github.com/AzureAD/microsoft-authentication-library-for-java/blob/main/msal4j-sdk/changelog.txt).
+You can find the changes for each version in the [change log](https://github.com/AzureAD/microsoft-authentication-library-for-java/blob/dev/changelog.txt).
 
 You can get the com.microsoft.aad.msal4j package through Maven or Gradle.
 
@@ -42,6 +42,27 @@ implementation group: 'com.microsoft.azure', name: 'com.microsoft.aad.msal4j', v
 MSAL4J supports multiple [application types and authentication scenarios](https://docs.microsoft.com/azure/active-directory/develop/authentication-flows-app-scenarios).
 
 Refer the [Wiki](https://github.com/AzureAD/microsoft-authentication-library-for-java/wiki) pages for more details on the usage of MSAL Java and the supported scenarios.
+
+### Certificate client assertions
+
+The existing `ClientCredentialFactory.createFromCertificate(privateKey, leafCertificate)`,
+`createFromCertificateChain(privateKey, certificates)` (leaf first), and PKCS#12
+stream overload automatically sign RS256 for RSA certificates or ES256, ES384,
+and ES512 for named P-256, P-384, and P-521 EC leaf certificates, respectively.
+No new API or configuration is needed. EC keys must match the leaf certificate;
+certificates with key-agreement-only KeyUsage (neither digitalSignature nor
+contentCommitment) are rejected. Explicit and unsupported EC parameters are
+rejected. Non-exportable private keys work
+through a configured JCA signing provider. EC assertions use the unpadded
+base64url SHA-256 leaf thumbprint (`x5t#S256`). The existing RSA SHA-1/SHA-256
+thumbprint policy remains unchanged. The certificate chain is sent in `x5c`
+only when `sendX5c` is enabled.
+
+The opt-in registered-P-256 test `EcCertificateLiveTest` checks the outgoing
+assertion, a real token, and a cache hit. Set **all** of `MSAL_EC_TENANT_ID`,
+`MSAL_EC_CLIENT_ID`, `MSAL_EC_PFX_BASE64`, `MSAL_EC_PFX_PASSWORD`, and
+`MSAL_EC_SCOPE` to run it. It skips only when none are configured; partial
+configuration and failed authentication fail the test. Do not commit credentials.
 
 ## Migrating from ADAL
 If your application is using ADAL for Java (ADAL4J), we recommend you to update to use MSAL4J. No new feature work will be done in ADAL4J.
