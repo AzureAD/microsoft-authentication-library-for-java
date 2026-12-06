@@ -5,7 +5,7 @@ package com.microsoft.aad.msal4j;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Signature;
-import java.security.MessageDigest;
+import java.security.SignatureException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -28,10 +28,8 @@ final class JwtHelper {
 
             // Build header
             Map<String, Object> header = new HashMap<>();
-            String ecAlgorithm = credential.ecSignatureAlgorithm();
-            header.put("alg", ecAlgorithm == null ? "RS256" :
-                    "SHA256withECDSA".equals(ecAlgorithm) ? "ES256" :
-                            "SHA384withECDSA".equals(ecAlgorithm) ? "ES384" : "ES512");
+            ClientCertificate.SigningProfile profile = credential.signingProfile();
+            header.put("alg", profile.jose);
             header.put("typ", "JWT");
 
             if (sendX5c) {
@@ -42,10 +40,8 @@ final class JwtHelper {
             //SHA-256 is preferred, however certain flows still require SHA-1 due to what is supported server-side. If SHA-256
             // is not supported or the IClientCredential.publicCertificateHash256() method is not implemented, the library will default to SHA-1.
             String hash256 = credential.publicCertificateHash256();
-            if (ecAlgorithm != null) {
-                // EC assertions always use the SHA-256 leaf thumbprint in JOSE format.
-                byte[] leaf = Base64.getDecoder().decode(credential.getEncodedPublicKeyCertificateChain().get(0));
-                header.put("x5t#S256", base64UrlEncode(MessageDigest.getInstance("SHA-256").digest(leaf)));
+            if (profile != ClientCertificate.SigningProfile.RSA) {
+                header.put("x5t#S256", base64UrlEncode(Base64.getDecoder().decode(hash256)));
             } else if (useSha1 || hash256 == null) {
                 header.put("x5t", credential.publicCertificateHash());
             } else {
@@ -71,14 +67,13 @@ final class JwtHelper {
             // Create signature
             String dataToSign = encodedHeader + "." + encodedPayload;
 
-            Signature sig = Signature.getInstance(ecAlgorithm == null ? "SHA256withRSA" : ecAlgorithm);
-            sig.initSign(credential.privateKey());
+            Signature sig = profile.signer(credential.privateKey());
             sig.update(dataToSign.getBytes(StandardCharsets.UTF_8));
             byte[] signatureBytes = sig.sign();
-            if (ecAlgorithm != null) {
-                signatureBytes = ecdsaDerToJose(signatureBytes,
-                        "SHA256withECDSA".equals(ecAlgorithm) ? 32 :
-                                "SHA384withECDSA".equals(ecAlgorithm) ? 48 : 66);
+            if (profile.ecComponentBytes != 0) {
+                signatureBytes = ecdsaDerToJose(signatureBytes, profile.ecComponentBytes);
+            } else if (profile.rawSignatureBytes != 0 && signatureBytes.length != profile.rawSignatureBytes) {
+                throw new SignatureException("Invalid " + profile.jose + " signature length");
             }
 
             String encodedSignature = base64UrlEncode(signatureBytes);

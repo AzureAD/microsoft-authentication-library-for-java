@@ -6,6 +6,7 @@ package com.microsoft.aad.msal4j;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateEncodingException;
 import java.util.*;
@@ -94,7 +95,8 @@ class HelperAndUtilityTests {
     @Test
     void JwtHelper_buildJwt_ValidSha1AndSha256Assertions() throws MsalClientException, CertificateEncodingException, NoSuchAlgorithmException {
         ClientCertificate clientCertificateMock = mock(ClientCertificate.class);
-        when(clientCertificateMock.privateKey()).thenReturn(TestHelper.getPrivateKey());
+        when(clientCertificateMock.signingProfile()).thenReturn(ClientCertificate.SigningProfile.RSA);
+        when(clientCertificateMock.privateKey()).thenReturn(KeyPairGenerator.getInstance("RSA").generateKeyPair().getPrivate());
         when(clientCertificateMock.publicCertificateHash()).thenReturn("certificateHash");
         when(clientCertificateMock.publicCertificateHash256()).thenReturn("certificateHash256");
         when(clientCertificateMock.getEncodedPublicKeyCertificateChain()).thenReturn(Arrays.asList("cert1", "cert2"));

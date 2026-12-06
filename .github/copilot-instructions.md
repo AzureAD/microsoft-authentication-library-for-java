@@ -77,6 +77,12 @@ AbstractApplicationBase (base for all applications)
 
 ### Key Architectural Patterns
 
+**Certificate assertions**: `ClientCertificate` resolves the leaf SubjectPublicKeyInfo
+to a signing profile. Keep JCA provider selection deferred to `initSign` with the
+original private key. `JwtHelper` signs the existing compact JWS input; only ECDSA
+needs DER-to-JOSE conversion. ML-DSA requires a capable provider, not a higher
+SDK-wide Java baseline.
+
 **Pipeline test credentials**: `build/azure-pr-pipeline.yaml` retrieves the latest
 `LabAuth` secret from `msidlabs` using `AzureKeyVault@2` and the
 `AuthSdkResourceManager` workload-identity service connection. The Java pipeline

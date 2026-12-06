@@ -20,7 +20,72 @@ final class ClientCertificate implements IClientCertificate {
     private final PrivateKey privateKey;
 
     private final List<X509Certificate> publicKeyCertificateChain;
-    private final String ecSignatureAlgorithm;
+
+    enum SigningProfile {
+        RSA("RS256", "SHA256withRSA", 0, 0),
+        P256("ES256", "SHA256withECDSA", 32, 0),
+        P384("ES384", "SHA384withECDSA", 48, 0),
+        P521("ES512", "SHA512withECDSA", 66, 0),
+        ML44("ML-DSA-44", "ML-DSA-44", 0, 2420),
+        ML65("ML-DSA-65", "ML-DSA-65", 0, 3309),
+        ML87("ML-DSA-87", "ML-DSA-87", 0, 4627);
+
+        final String jose;
+        final String jca;
+        final int ecComponentBytes;
+        final int rawSignatureBytes;
+
+        SigningProfile(String jose, String jca, int ecComponentBytes, int rawSignatureBytes) {
+            this.jose = jose;
+            this.jca = jca;
+            this.ecComponentBytes = ecComponentBytes;
+            this.rawSignatureBytes = rawSignatureBytes;
+        }
+
+        Signature signer(PrivateKey key) throws GeneralSecurityException {
+            return initialized(signature -> signature.initSign(key));
+        }
+
+        Signature verifier(PublicKey key) throws GeneralSecurityException {
+            return initialized(signature -> signature.initVerify(key));
+        }
+
+        private Signature initialized(KeyInitializer initializer) throws GeneralSecurityException {
+            try {
+                Signature signature = Signature.getInstance(jca);
+                initializer.init(signature);
+                return signature;
+            } catch (NoSuchAlgorithmException | InvalidKeyException namedFailure) {
+                if (rawSignatureBytes == 0) throw namedFailure;
+                // A provider may expose only the family service for this key. Let init select
+                // its provider; never export the key or retry update/sign/verify operations.
+                Signature generic;
+                try {
+                    generic = Signature.getInstance("ML-DSA");
+                } catch (NoSuchAlgorithmException unavailable) {
+                    namedFailure.addSuppressed(unavailable);
+                    throw namedFailure;
+                }
+                try {
+                    initializer.init(generic);
+                } catch (InvalidKeyException rejected) {
+                    if (rejected != namedFailure) rejected.addSuppressed(namedFailure);
+                    throw rejected;
+                }
+                return generic;
+            }
+        }
+
+        private interface KeyInitializer {
+            void init(Signature signature) throws InvalidKeyException;
+        }
+    }
+
+    private final SigningProfile profile;
+
+    SigningProfile signingProfile() {
+        return profile;
+    }
 
     ClientCertificate
             (PrivateKey privateKey, List<X509Certificate> publicKeyCertificateChain) {
@@ -28,35 +93,21 @@ final class ClientCertificate implements IClientCertificate {
             throw new NullPointerException("PrivateKey is null or empty");
         }
 
-        this.ecSignatureAlgorithm = resolveEcSignature(privateKey, publicKeyCertificateChain);
-        this.publicKeyCertificateChain = ecSignatureAlgorithm == null ? publicKeyCertificateChain :
+        this.profile = resolveSignature(privateKey, publicKeyCertificateChain);
+        this.publicKeyCertificateChain = profile == SigningProfile.RSA ? publicKeyCertificateChain :
                 new ArrayList<>(publicKeyCertificateChain);
         this.privateKey = privateKey;
     }
 
-    String ecSignatureAlgorithm() {
-        return ecSignatureAlgorithm;
-    }
-
-    private static String resolveEcSignature(PrivateKey key, List<X509Certificate> chain) {
+    private static SigningProfile resolveSignature(PrivateKey key, List<X509Certificate> chain) {
         if (chain == null || chain.isEmpty() || chain.get(0) == null) {
-            return null;
+            if (isMlDsaKey(key)) throw new IllegalArgumentException("ML-DSA leaf certificate is missing");
+            return SigningProfile.RSA;
         }
-        String publicAlgorithm = chain.get(0).getPublicKey().getAlgorithm();
-        if (!"EC".equalsIgnoreCase(publicAlgorithm) && !"ECDSA".equalsIgnoreCase(publicAlgorithm)) {
-            return null;
-        }
-
         X509Certificate leaf = chain.get(0);
-        boolean[] usage = leaf.getKeyUsage();
-        if (usage != null && usage.length > 4 && usage[4] &&
-                !(usage.length > 0 && usage[0]) && !(usage.length > 1 && usage[1])) {
-            throw new IllegalArgumentException("EC key-agreement certificate cannot sign assertions");
-        }
-
+        SigningProfile profile;
         try {
-            // Read the curve from the certificate's original SubjectPublicKeyInfo, not
-            // from provider-reconstructed EC parameters or the issuer certificate.
+            // Read the original subject AlgorithmIdentifier, independent of the issuer or provider aliases.
             Der cert = new Der(leaf.getEncoded());
             Der outer = cert.read(0x30);
             Der tbs = outer.read(0x30);
@@ -68,39 +119,68 @@ final class ClientCertificate implements IClientCertificate {
             }
             Der spki = tbs.read(0x30);
             Der algorithm = spki.read(0x30);
-            byte[] ecPublicKeyOid = {0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01};
-            if (!Arrays.equals(ecPublicKeyOid, algorithm.readBytes(0x06))) {
-                throw new IllegalArgumentException("Not an EC SubjectPublicKeyInfo");
+            profile = subjectProfile(algorithm);
+        } catch (CertificateEncodingException | IOException e) {
+            throw new IllegalArgumentException("Invalid certificate SubjectPublicKeyInfo encoding", e);
+        }
+        if (profile == SigningProfile.RSA) {
+            if (isMlDsaKey(key)) {
+                throw new IllegalArgumentException("ML-DSA private key does not match certificate");
             }
-            byte[] curve = algorithm.readBytes(0x06);
-            if (!algorithm.empty()) {
-                throw new IllegalArgumentException("Invalid EC parameters");
-            }
-            String signingAlgorithm;
-            if (Arrays.equals(curve, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x03, 0x01, 0x07})) {
-                signingAlgorithm = "SHA256withECDSA";
-            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x22})) {
-                signingAlgorithm = "SHA384withECDSA";
-            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x23})) {
-                signingAlgorithm = "SHA512withECDSA";
-            } else {
-                throw new IllegalArgumentException("Unsupported EC certificate curve");
-            }
-
-            Signature signer = Signature.getInstance(signingAlgorithm);
-            signer.initSign(key);
+            return profile;
+        }
+        boolean[] usage = leaf.getKeyUsage();
+        if (usage != null && usage.length > 4 && usage[4] && !usage[0] && !usage[1]) {
+            throw new IllegalArgumentException("Key-agreement certificate cannot sign assertions");
+        }
+        try {
+            Signature signer = profile.signer(key);
             byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
             signer.update(challenge);
-            Signature verifier = Signature.getInstance(signingAlgorithm);
-            verifier.initVerify(leaf.getPublicKey());
+            Signature verifier = profile.verifier(leaf.getPublicKey());
             verifier.update(challenge);
             if (!verifier.verify(signer.sign())) {
-                throw new IllegalArgumentException("EC private key does not match certificate");
+                throw new IllegalArgumentException(profile.jose + " private key does not match certificate");
             }
-            return signingAlgorithm;
-        } catch (GeneralSecurityException | java.io.IOException e) {
-            throw new IllegalArgumentException("Invalid EC certificate or private key", e);
+            return profile;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalArgumentException("No configured JCA signature provider supports " + profile.jca, e);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("Cannot use certificate or private key with " + profile.jca, e);
         }
+    }
+
+    private static boolean isMlDsaKey(PrivateKey key) {
+        String name = key.getAlgorithm();
+        return name != null && (name.regionMatches(true, 0, "ML-DSA", 0, 6)
+                || "2.16.840.1.101.3.4.3.17".equals(name)
+                || "2.16.840.1.101.3.4.3.18".equals(name)
+                || "2.16.840.1.101.3.4.3.19".equals(name));
+    }
+
+    private static SigningProfile subjectProfile(Der algorithm) throws IOException {
+        byte[] oid = algorithm.readBytes(0x06);
+        // id-ml-dsa-{44,65,87}: 2.16.840.1.101.3.4.3.{17,18,19}; parameters MUST be absent.
+        if (oid.length == 9 && Arrays.equals(Arrays.copyOf(oid, 8),
+                new byte[]{0x60, (byte) 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03})
+                && oid[8] >= 17 && oid[8] <= 19) {
+            if (!algorithm.empty()) throw new IllegalArgumentException("Invalid ML-DSA parameters");
+            return oid[8] == 17 ? SigningProfile.ML44 : oid[8] == 18 ? SigningProfile.ML65 : SigningProfile.ML87;
+        }
+        if (Arrays.equals(oid, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01})) {
+            byte[] curve = algorithm.readBytes(0x06);
+            if (!algorithm.empty()) throw new IllegalArgumentException("Invalid EC parameters");
+            if (Arrays.equals(curve, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x03, 0x01, 0x07})) return SigningProfile.P256;
+            if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x22})) return SigningProfile.P384;
+            if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x23})) return SigningProfile.P521;
+            throw new IllegalArgumentException("Unsupported EC certificate curve");
+        }
+        // Preserve the existing RSA signing policy; the provider enforces any RSA-PSS key restrictions.
+        if (Arrays.equals(oid, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 1, 1, 1}) ||
+                Arrays.equals(oid, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 1, 1, 10})) {
+            return SigningProfile.RSA;
+        }
+        throw new IllegalArgumentException("Unsupported certificate subject key algorithm");
     }
 
     private static final class Der {
