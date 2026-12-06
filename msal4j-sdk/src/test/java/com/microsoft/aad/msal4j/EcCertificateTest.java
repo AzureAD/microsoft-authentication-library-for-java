@@ -140,7 +140,7 @@ class EcCertificateTest {
 
         ClientCertificate rsaCredential = (ClientCertificate) ClientCredentialFactory.createFromCertificate(
                 rsa().getPrivate(), rsaLeaf);
-        assertNull(rsaCredential.ecSignatureAlgorithm());
+        assertEquals(ClientCertificate.SigningProfile.RSA, rsaCredential.signingProfile());
         assertEquals(Base64.getEncoder().encodeToString(
                 java.security.MessageDigest.getInstance("SHA-256").digest(rsaLeaf.getEncoded())),
                 rsaCredential.publicCertificateHash256());

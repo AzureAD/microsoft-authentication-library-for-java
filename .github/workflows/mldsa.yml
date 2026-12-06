@@ -1,0 +1,26 @@
+name: ML-DSA certificate credentials
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  native-signing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Save capable test JVM
+        run: echo "MLDSA_JVM=$JAVA_HOME/bin/java" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Compile on Java 8 and require native signing on Java 25
+        run: >
+          mvn -B -pl msal4j-sdk -Dtest=MlDsaCertificateTest,MlDsaOpaqueKeyTest
+          -Djvm="$MLDSA_JVM" -Dmsal.requireMlDsa=true -Djacoco.skip=true test
