@@ -5,6 +5,7 @@ package com.microsoft.aad.msal4j;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Signature;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -26,7 +27,8 @@ final class JwtHelper {
 
             // Build header
             Map<String, Object> header = new HashMap<>();
-            header.put("alg", "RS256");
+            ClientCertificate.EcProfile ec = credential.ecProfile();
+            header.put("alg", ec == null ? "RS256" : ec.joseAlgorithm);
             header.put("typ", "JWT");
 
             if (sendX5c) {
@@ -36,11 +38,15 @@ final class JwtHelper {
 
             //SHA-256 is preferred, however certain flows still require SHA-1 due to what is supported server-side. If SHA-256
             // is not supported or the IClientCredential.publicCertificateHash256() method is not implemented, the library will default to SHA-1.
-            String hash256 = credential.publicCertificateHash256();
-            if (useSha1 || hash256 == null) {
-                header.put("x5t", credential.publicCertificateHash());
+            if (ec != null) {
+                header.put("x5t#S256", base64UrlEncode(credential.leafHash256()));
             } else {
-                header.put("x5t#S256", hash256);
+                String hash256 = credential.publicCertificateHash256();
+                if (useSha1 || hash256 == null) {
+                    header.put("x5t", credential.publicCertificateHash());
+                } else {
+                    header.put("x5t#S256", hash256);
+                }
             }
 
             // Build payload
@@ -62,10 +68,13 @@ final class JwtHelper {
             // Create signature
             String dataToSign = encodedHeader + "." + encodedPayload;
 
-            Signature sig = Signature.getInstance("SHA256withRSA");
+            Signature sig = Signature.getInstance(ec == null ? "SHA256withRSA" : ec.jcaAlgorithm);
             sig.initSign(credential.privateKey());
             sig.update(dataToSign.getBytes(StandardCharsets.UTF_8));
             byte[] signatureBytes = sig.sign();
+            if (ec != null) {
+                signatureBytes = ecdsaDerToJose(signatureBytes, ec.componentSize);
+            }
 
             String encodedSignature = base64UrlEncode(signatureBytes);
 
@@ -80,5 +89,56 @@ final class JwtHelper {
 
     private static String base64UrlEncode(byte[] data) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(data);
+    }
+
+    static byte[] ecdsaDerToJose(byte[] der, int componentSize) throws IOException {
+        if (componentSize != 32 && componentSize != 48 && componentSize != 66) {
+            throw new IOException("Unsupported ECDSA component size");
+        }
+        int[] position = {0};
+        int sequenceEnd = readDerElement(der, position, 0x30, der.length);
+        if (sequenceEnd != der.length) throw new IOException("Trailing ECDSA data");
+        byte[] jose = new byte[componentSize * 2];
+        for (int component = 0; component < 2; component++) {
+            int end = readDerElement(der, position, 0x02, sequenceEnd);
+            int length = end - position[0];
+            if (length == 0 || length > componentSize + 1 ||
+                    (der[position[0]] & 0x80) != 0 ||
+                    (length > 1 && der[position[0]] == 0 && (der[position[0] + 1] & 0x80) == 0)) {
+                throw new IOException("Invalid ECDSA integer");
+            }
+            int start = position[0] + (length == componentSize + 1 ? 1 : 0);
+            if (length == componentSize + 1 && der[position[0]] != 0) {
+                throw new IOException("Oversized ECDSA integer");
+            }
+            int unsignedLength = end - start;
+            System.arraycopy(der, start, jose, (component + 1) * componentSize - unsignedLength, unsignedLength);
+            position[0] = end;
+        }
+        if (position[0] != sequenceEnd) throw new IOException("Trailing ECDSA integers");
+        return jose;
+    }
+
+    private static int readDerElement(byte[] der, int[] position, int tag, int limit) throws IOException {
+        if (position[0] + 2 > limit || (der[position[0]++] & 0xff) != tag) {
+            throw new IOException("Invalid ECDSA DER tag");
+        }
+        int first = der[position[0]++] & 0xff;
+        int length;
+        if (first < 128) {
+            length = first;
+        } else {
+            int count = first & 0x7f;
+            if (count == 0 || count > 2 || position[0] + count > limit) {
+                throw new IOException("Invalid ECDSA DER length");
+            }
+            length = 0;
+            for (int i = 0; i < count; i++) length = (length << 8) | (der[position[0]++] & 0xff);
+            if (length < 128 || (count == 2 && length < 256)) {
+                throw new IOException("Non-minimal ECDSA DER length");
+            }
+        }
+        if (length > limit - position[0]) throw new IOException("Truncated ECDSA DER");
+        return position[0] + length;
     }
 }

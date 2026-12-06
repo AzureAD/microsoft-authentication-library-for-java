@@ -10,6 +10,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class ClientCertificate implements IClientCertificate {
@@ -19,6 +20,23 @@ final class ClientCertificate implements IClientCertificate {
     private final PrivateKey privateKey;
 
     private final List<X509Certificate> publicKeyCertificateChain;
+    enum EcProfile {
+        P256("SHA256withECDSA", "ES256", 32),
+        P384("SHA384withECDSA", "ES384", 48),
+        P521("SHA512withECDSA", "ES512", 66);
+
+        final String jcaAlgorithm;
+        final String joseAlgorithm;
+        final int componentSize;
+
+        EcProfile(String jcaAlgorithm, String joseAlgorithm, int componentSize) {
+            this.jcaAlgorithm = jcaAlgorithm;
+            this.joseAlgorithm = joseAlgorithm;
+            this.componentSize = componentSize;
+        }
+    }
+
+    private final EcProfile ecProfile;
 
     ClientCertificate
             (PrivateKey privateKey, List<X509Certificate> publicKeyCertificateChain) {
@@ -26,17 +44,166 @@ final class ClientCertificate implements IClientCertificate {
             throw new NullPointerException("PrivateKey is null or empty");
         }
 
+        List<X509Certificate> snapshot = publicKeyCertificateChain == null ? null : new ArrayList<>(publicKeyCertificateChain);
+        this.ecProfile = resolveEcSignature(privateKey, snapshot);
+        this.publicKeyCertificateChain = ecProfile == null ? publicKeyCertificateChain : snapshot;
         this.privateKey = privateKey;
+    }
 
-        this.publicKeyCertificateChain = publicKeyCertificateChain;
+    EcProfile ecProfile() {
+        return ecProfile;
+    }
+
+    private static EcProfile resolveEcSignature(PrivateKey key, List<X509Certificate> chain) {
+        boolean ecKey = isEcAlgorithm(key.getAlgorithm());
+        if (chain == null || chain.isEmpty() || chain.get(0) == null) {
+            if (ecKey) {
+                throw new IllegalArgumentException("EC private key requires a leaf certificate");
+            }
+            return null;
+        }
+        PublicKey publicKey = chain.get(0).getPublicKey();
+        if (!isEcAlgorithm(publicKey.getAlgorithm())) {
+            if (!ecKey && (publicKey instanceof java.security.interfaces.RSAPublicKey ||
+                    "RSA".equalsIgnoreCase(publicKey.getAlgorithm()))) {
+                return null;
+            }
+            throw new IllegalArgumentException("Unsupported or mismatched certificate key algorithm");
+        }
+
+        X509Certificate leaf = chain.get(0);
+        boolean[] usage = leaf.getKeyUsage();
+        if (usage != null && usage.length > 4 && usage[4] &&
+                !(usage.length > 0 && usage[0]) && !(usage.length > 1 && usage[1])) {
+            throw new IllegalArgumentException("EC key-agreement certificate cannot sign assertions");
+        }
+
+        try {
+            // Read the curve from the certificate's original SubjectPublicKeyInfo, not
+            // from provider-reconstructed EC parameters or the issuer certificate.
+            Der cert = new Der(leaf.getEncoded());
+            Der outer = cert.read(0x30);
+            Der tbs = outer.read(0x30);
+            if (tbs.peek() == 0xa0) {
+                tbs.read(0xa0);
+            }
+            for (int i = 0; i < 5; i++) {
+                tbs.skip();
+            }
+            Der spki = tbs.read(0x30);
+            Der algorithm = spki.read(0x30);
+            byte[] ecPublicKeyOid = {0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01};
+            if (!Arrays.equals(ecPublicKeyOid, algorithm.readBytes(0x06))) {
+                throw new IllegalArgumentException("Not an EC SubjectPublicKeyInfo");
+            }
+            byte[] curve = algorithm.readBytes(0x06);
+            if (!algorithm.empty()) {
+                throw new IllegalArgumentException("Invalid EC parameters");
+            }
+            EcProfile profile;
+            if (Arrays.equals(curve, new byte[]{0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x03, 0x01, 0x07})) {
+                profile = EcProfile.P256;
+            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x22})) {
+                profile = EcProfile.P384;
+            } else if (Arrays.equals(curve, new byte[]{0x2b, (byte) 0x81, 0x04, 0x00, 0x23})) {
+                profile = EcProfile.P521;
+            } else {
+                throw new IllegalArgumentException("Unsupported EC certificate curve");
+            }
+
+            Signature signer = Signature.getInstance(profile.jcaAlgorithm);
+            signer.initSign(key);
+            byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
+            signer.update(challenge);
+            Signature verifier = Signature.getInstance(profile.jcaAlgorithm);
+            verifier.initVerify(leaf.getPublicKey());
+            verifier.update(challenge);
+            if (!verifier.verify(signer.sign())) {
+                throw new IllegalArgumentException("EC private key does not match certificate");
+            }
+            return profile;
+        } catch (GeneralSecurityException | java.io.IOException e) {
+            throw new IllegalArgumentException("Invalid EC certificate or private key", e);
+        }
+    }
+
+    private static boolean isEcAlgorithm(String algorithm) {
+        return "EC".equalsIgnoreCase(algorithm) || "ECDSA".equalsIgnoreCase(algorithm);
+    }
+
+    private static final class Der {
+        private final byte[] data;
+        private int pos;
+        private final int end;
+
+        Der(byte[] data) {
+            this(data, 0, data.length);
+        }
+
+        private Der(byte[] data, int pos, int end) {
+            this.data = data;
+            this.pos = pos;
+            this.end = end;
+        }
+
+        int peek() throws java.io.IOException {
+            if (pos >= end) throw new java.io.IOException("Truncated DER");
+            return data[pos] & 0xff;
+        }
+
+        Der read(int tag) throws java.io.IOException {
+            if (peek() != tag) throw new java.io.IOException("Unexpected DER tag");
+            pos++;
+            int size = length();
+            Der result = new Der(data, pos, pos + size);
+            pos += size;
+            return result;
+        }
+
+        byte[] readBytes(int tag) throws java.io.IOException {
+            Der value = read(tag);
+            return Arrays.copyOfRange(data, value.pos, value.end);
+        }
+
+        void skip() throws java.io.IOException {
+            peek();
+            pos++;
+            int size = length();
+            pos += size;
+        }
+
+        boolean empty() {
+            return pos == end;
+        }
+
+        private int length() throws java.io.IOException {
+            if (pos >= end) throw new java.io.IOException("Truncated DER length");
+            int first = data[pos++] & 0xff;
+            int count = first & 0x7f;
+            if (first == 0x80 || (first > 0x80 && (count > 3 || count == 0 || pos + count > end))) {
+                throw new java.io.IOException("Invalid DER length");
+            }
+            int size = first < 0x80 ? first : 0;
+            if (first > 0x80) {
+                for (int i = 0; i < count; i++) size = (size << 8) | (data[pos++] & 0xff);
+                if (size < 128 || (count > 1 && size < (1 << (8 * (count - 1))))) {
+                    throw new java.io.IOException("Non-minimal DER length");
+                }
+            }
+            if (size > end - pos) throw new java.io.IOException("DER length exceeds input");
+            return size;
+        }
     }
 
     @Override
     public String publicCertificateHash256()
             throws CertificateEncodingException, NoSuchAlgorithmException {
 
-        return Base64.getEncoder().encodeToString(ClientCertificate
-                .getHashSha256(publicKeyCertificateChain.get(0).getEncoded()));
+        return Base64.getEncoder().encodeToString(leafHash256());
+    }
+
+    byte[] leafHash256() throws CertificateEncodingException, NoSuchAlgorithmException {
+        return getHashSha256(publicKeyCertificateChain.get(0).getEncoded());
     }
 
     public String publicCertificateHash()
