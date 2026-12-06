@@ -58,6 +58,63 @@ base64url SHA-256 leaf thumbprint (`x5t#S256`). The existing RSA SHA-1/SHA-256
 thumbprint policy remains unchanged. The certificate chain is sent in `x5c`
 only when `sendX5c` is enabled.
 
+The same APIs support **ML-DSA-44, ML-DSA-65, and ML-DSA-87** when the JCA
+providers on the consuming runtime support the leaf subject key and private
+key. MSAL selects the parameter set from the leaf SubjectPublicKeyInfo (not
+the issuer), checks the key pair by signing and verifying, and signs the
+complete JWS input with pure ML-DSA and an empty context, as specified by
+[RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html#section-5). The raw
+signature and SHA-256 leaf thumbprint use unpadded base64url. There is no
+RSA fallback and no additional provider shipped by MSAL.
+
+When ML-DSA KeyUsage is present, it must permit digital signatures, content
+commitment, certificate signing or CRL signing, and must not permit key/data
+encipherment, key agreement, encipherOnly or decipherOnly. An absent KeyUsage
+is accepted. RSA and ECDSA policies are unchanged.
+
+A token-cache hit needs no assertion. Every token POST gets a newly signed
+assertion for the resolved endpoint, including tenant overrides; MSAL Java
+does not reuse certificate assertions until (or beyond) their expiration.
+
+A provider may expose a parameter-set-specific `Signature` service or only
+`Signature.ML-DSA`; customers need not register aliases. The leaf still
+determines the JOSE algorithm. MSAL passes the original key to JCA and does
+not retry a signing operation after provider selection.
+
+Java 8 remains the SDK baseline. OpenJDK added ML-DSA in Java 24; provider,
+JDK update and key encoding matter, especially for `KeyStore.getInstance("PKCS12")`.
+The PKCS#12 overload requires exactly one recoverable private-key entry,
+an X.509 leaf, and an encoding accepted by the installed provider. MSAL does
+not convert unsupported encodings. Temurin 25.0.5.1's SUN provider was verified
+with seed-only, expanded-key-only, and seed-plus-expanded PKCS#8 keys inside
+PKCS#12 for all three parameter sets. This is not a guarantee for other
+providers or JDK updates. For a provider-managed/non-exportable key,
+use the existing `PrivateKey` plus certificate/chain overload instead.
+Windows certificate-store access depends on the Java provider and key ACLs,
+not solely on Windows or .NET support.
+
+The secret-free `ML-DSA certificate credentials` PR check runs the ordinary
+Java 8 build and unit tests, then requires real signatures on Temurin 25.
+A separate Maven consumer outside the checkout checks the built JAR's digest
+and exercises its public APIs (including all four confidential grants). Test
+counts, the reviewed commit and JAR SHA-256 are in the workflow summary.
+Registered lab integration is not part of this check. For registered-credential testing,
+run only reviewed code on the authorized Windows agent, never in a PR job.
+Bind `MSAL_MLDSA_TENANT_ID`, `MSAL_MLDSA_CLIENT_ID`, `MSAL_MLDSA_SCOPE` and
+`MSAL_MLDSA_ALGORITHM` (expected algorithm), and either `MSAL_MLDSA_STORE_ALIAS`
+(CurrentUser Windows-MY) or `MSAL_MLDSA_PFX_PATH` plus `MSAL_MLDSA_PFX_PASSWORD`
+from protected job settings. Run once per registered key per server:
+
+```powershell
+mvn -B -pl msal4j-sdk '-Dtest=MlDsaRegisteredCredential' '-Dmsal.trustedLive=true' "-Djvm=$env:MLDSA_JVM" '-Djacoco.skip=true' test
+```
+
+`MLDSA_JVM` is the full path to the capable `java.exe`. The test uses a fresh
+application cache, verifies the outgoing assertion independently, forwards it to
+the tenant's real token endpoint, and checks that the next call uses the cache.
+Keep PII/debug logging disabled. A local signing or captured-transport pass
+alone does not establish ESTS acceptance.
+
 The opt-in registered-P-256 test `EcCertificateLiveTest` checks the outgoing
 assertion, a real token, and a cache hit. Set **all** of `MSAL_EC_TENANT_ID`,
 `MSAL_EC_CLIENT_ID`, `MSAL_EC_PFX_BASE64`, `MSAL_EC_PFX_PASSWORD`, and
