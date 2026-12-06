@@ -56,8 +56,12 @@ public class ClientCredentialFactory {
     /**
      * Static method to create a {@link ClientCertificate} instance from a private key/public certificate pair.
      *
-     * @param key                  RSA private key to sign the assertion.
-     * @param publicKeyCertificate x509 public certificate used for thumbprint
+     * Automatically signs RS256 for RSA certificates or ES256/ES384/ES512 for named
+     * P-256/P-384/P-521 EC leaf certificates. EC keys must match the leaf.
+     * KeyUsage that permits only key agreement cannot sign assertions.
+     *
+     * @param key                  private key to sign the assertion (including non-exportable keys)
+     * @param publicKeyCertificate x509 leaf certificate used for thumbprint and algorithm selection
      * @return {@link ClientCertificate}
      */
     public static IClientCertificate createFromCertificate(final PrivateKey key, final X509Certificate publicKeyCertificate) {
@@ -69,7 +73,9 @@ public class ClientCredentialFactory {
     /**
      * Static method to create a {@link ClientCertificate} instance from a certificate chain.
      *
-     * @param key                       RSA private key to sign the assertion.
+     * Supports RSA and named P-256/P-384/P-521 EC leaf certificates as above.
+     *
+     * @param key                       private key to sign the assertion.
      * @param publicKeyCertificateChain ordered with the user's certificate first followed by zero or more certificate authorities
      * @return {@link ClientCertificate}
      */
