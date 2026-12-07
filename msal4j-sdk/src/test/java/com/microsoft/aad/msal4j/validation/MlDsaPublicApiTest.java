@@ -13,6 +13,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.URLDecoder;
 import java.security.*;
 import java.security.cert.X509Certificate;
@@ -27,6 +29,26 @@ import static org.junit.jupiter.api.Assertions.*;
 class MlDsaPublicApiTest {
     private static final Set<String> SCOPES = Collections.singleton("resource/.default");
     private static final String OBO = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    private static final boolean COMPANION = Boolean.getBoolean("msal.requireCompanion");
+
+    private static KeyPairGenerator generator(String algorithm) throws Exception {
+        if (COMPANION) {
+            assertNull(Security.getProviders("Signature." + algorithm));
+            assertNull(Security.getProviders("Signature.ML-DSA"));
+            return KeyPairGenerator.getInstance(algorithm, INDEPENDENT);
+        }
+        requireCapableRuntime();
+        return KeyPairGenerator.getInstance(algorithm);
+    }
+
+    static byte[] pfx(PrivateKey key, X509Certificate[] chain, char[] protection) throws Exception {
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        store.load(null, protection);
+        if (key != null) store.setKeyEntry("client", key, protection, chain);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        store.store(out, protection);
+        return out.toByteArray();
+    }
 
     static Stream<Arguments> grants() {
         return Arrays.stream(ALGORITHMS).flatMap(alg -> Stream.of("client_credentials", "authorization_code",
@@ -36,12 +58,22 @@ class MlDsaPublicApiTest {
     @ParameterizedTest
     @MethodSource("grants")
     void resolvedTokenEndpointReceivesFreshVerifiedAssertion(String algorithm, String grant, boolean chain) throws Exception {
-        requireCapableRuntime();
-        KeyPair pair = KeyPairGenerator.getInstance(algorithm).generateKeyPair();
+        KeyPair pair = generator(algorithm).generateKeyPair();
         KeyPair issuer = KeyPairGenerator.getInstance("RSA").generateKeyPair();
         X509Certificate leaf = certificate(pair, issuer, "SHA256withRSA");
         X509Certificate ca = certificate(issuer, issuer, "SHA256withRSA");
-        IClientCertificate credential = ClientCredentialFactory.createFromCertificateChain(pair.getPrivate(), Arrays.asList(leaf, ca));
+        IClientCertificate credential;
+        if (COMPANION) {
+            String protection = UUID.randomUUID().toString();
+            byte[] pkcs12 = pfx(pair.getPrivate(), new X509Certificate[]{leaf, ca}, protection.toCharArray());
+            try {
+                credential = ClientCredentialFactory.createFromCertificate(new ByteArrayInputStream(pkcs12), protection);
+            } finally {
+                Arrays.fill(pkcs12, (byte)0);
+            }
+        } else {
+            credential = ClientCredentialFactory.createFromCertificateChain(pair.getPrivate(), Arrays.asList(leaf, ca));
+        }
         Set<String> ids = new HashSet<>();
         ConfidentialClientApplication app = app(credential, chain, request -> {
             assertEquals(HttpMethod.POST, request.httpMethod());
@@ -74,7 +106,15 @@ class MlDsaPublicApiTest {
             assertTrue(ids.add(UUID.fromString(claims.getJWTID()).toString()), "Each POST needs a new assertion, even before expiry");
             Signature verifier = independentVerifier(algorithm, leaf);
             verifier.update(jwt.getSigningInput());
-            assertTrue(verifier.verify(jwt.getSignature().decode()));
+            byte[] raw = jwt.getSignature().decode();
+            assertEquals(algorithm.endsWith("44") ? 2420 : algorithm.endsWith("65") ? 3309 : 4627, raw.length);
+            assertTrue(verifier.verify(raw));
+            verifier.update((byte) 0);
+            verifier.update(jwt.getSigningInput());
+            assertFalse(verifier.verify(raw));
+            raw[0] ^= 1;
+            verifier.update(jwt.getSigningInput());
+            assertFalse(verifier.verify(raw));
             return success(ids.size());
         });
         assertEquals("test-1", acquire(app, grant, false));
@@ -107,8 +147,7 @@ class MlDsaPublicApiTest {
     @ParameterizedTest
     @ValueSource(strings = {"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"})
     void keyMatchAndKeyUsageAreCheckedBeforePost(String algorithm) throws Exception {
-        requireCapableRuntime();
-        KeyPairGenerator gen = KeyPairGenerator.getInstance(algorithm);
+        KeyPairGenerator gen = generator(algorithm);
         KeyPair pair = gen.generateKeyPair();
         PrivateKey wrong = gen.generateKeyPair().getPrivate();
         KeyPair issuer = KeyPairGenerator.getInstance("RSA").generateKeyPair();
