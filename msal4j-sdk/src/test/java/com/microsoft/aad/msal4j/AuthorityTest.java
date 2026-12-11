@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -168,6 +170,62 @@ class AuthorityTest {
 
         assertEquals(TestConfiguration.AAD_COMMON_AUTHORITY, pca.authority());
         assertNotNull(pca.authenticationAuthority);
+    }
+
+    @ParameterizedTest
+    @MethodSource("tenantOverrideAuthorities")
+    void testReplaceTenantPreservesOtherUrlComponents(String originalUrl, String expectedUrl) throws Exception {
+        URL original = new URL(originalUrl);
+        URL updated = Authority.replaceTenant(original, "new-tenant.onmicrosoft.com");
+
+        assertEquals(expectedUrl, updated.toString());
+        assertEquals(original.getProtocol(), updated.getProtocol());
+        assertEquals(original.getAuthority(), updated.getAuthority());
+        assertEquals(original.getPort(), updated.getPort());
+
+        Authority updatedAuthority = Authority.replaceTenant(Authority.createAuthority(original),
+                "new-tenant.onmicrosoft.com");
+        assertEquals(expectedUrl, updatedAuthority.canonicalAuthorityUrl().toString());
+        assertEquals("new-tenant.onmicrosoft.com", updatedAuthority.tenant());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"common", "organizations", "consumers", "contoso.onmicrosoft.com",
+            "d57fb3d4-4b5a-4144-9328-9c1f7d58179d", "otherTenant"})
+    void testReplaceTenantAcceptsTenantIdentifiers(String tenant) throws Exception {
+        URL updated = Authority.replaceTenant(new URL("https://login.microsoftonline.com/common/"), tenant);
+
+        assertEquals("/" + tenant + "/", updated.getPath());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "tenant name", "tenant/path", "tenant\\path", "tenant?query",
+            "tenant#fragment", "tenant%2fpath", "tenant:port", "tenant@host", ".", "..",
+            "tenant\n", "tenant\t"})
+    void testReplaceTenantRejectsInvalidTenantIdentifiers(String tenant) throws Exception {
+        URL original = new URL("https://login.microsoftonline.com/common/");
+
+        assertThrows(IllegalArgumentException.class, () -> Authority.replaceTenant(original, tenant));
+        Authority authority = Authority.createAuthority(original);
+        assertThrows(IllegalArgumentException.class, () -> Authority.replaceTenant(authority, tenant));
+    }
+
+    static Object[][] tenantOverrideAuthorities() {
+        return new Object[][]{
+                {"https://login.microsoftonline.com/common/",
+                        "https://login.microsoftonline.com/new-tenant.onmicrosoft.com/"},
+                {"https://contoso.ciamlogin.com/contoso/",
+                        "https://contoso.ciamlogin.com/new-tenant.onmicrosoft.com/"},
+                {"https://contoso.b2clogin.com:8443/contoso/contoso-policy/",
+                        "https://contoso.b2clogin.com:8443/new-tenant.onmicrosoft.com/contoso-policy/"},
+                {"https://login.example.com/tfp/contoso/contoso-policy/",
+                        "https://login.example.com/tfp/new-tenant.onmicrosoft.com/contoso-policy/"},
+                {"https://contoso.b2clogin.com/contoso/contoso/",
+                        "https://contoso.b2clogin.com/new-tenant.onmicrosoft.com/contoso/"},
+                {"https://login.microsoftonline.com/common/common",
+                        "https://login.microsoftonline.com/new-tenant.onmicrosoft.com/common"}
+        };
     }
 
     static Object[][] validCiamAuthoritiesAndTransformedAuthority() throws MalformedURLException {

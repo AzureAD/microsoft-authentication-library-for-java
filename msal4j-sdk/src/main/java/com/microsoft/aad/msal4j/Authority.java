@@ -140,22 +140,33 @@ abstract class Authority {
      * @return A new Authority instance with the specified tenant
      */
     static Authority replaceTenant(Authority originalAuthority, String newTenant) throws MalformedURLException {
-        String authorityString = originalAuthority.canonicalAuthorityUrl().toString();
-        authorityString = authorityString.replace(originalAuthority.tenant, newTenant);
+        return createAuthority(replaceTenant(originalAuthority.canonicalAuthorityUrl(), newTenant));
+    }
 
-        return createAuthority(new URL(authorityString));
+    static URL replaceTenant(URL authorityUrl, String newTenant) throws MalformedURLException {
+        ParameterValidationUtils.validateNotBlank("tenant", newTenant);
+        if (!newTenant.matches("[a-zA-Z0-9][a-zA-Z0-9.-]*")) {
+            throw new IllegalArgumentException("tenant must be a tenant ID, domain name, or tenant alias");
+        }
+
+        validateAuthority(authorityUrl);
+        String path = authorityUrl.getPath();
+        String[] segments = path.substring(1).split("/");
+        int tenantIndex = getTenantIndex(segments, detectAuthorityType(authorityUrl));
+        int tenantStart = tenantIndex == 0 ? 1 : path.indexOf('/', 1) + 1;
+        int tenantEnd = tenantStart + segments[tenantIndex].length();
+        String updatedPath = path.substring(0, tenantStart) + newTenant + path.substring(tenantEnd);
+
+        return new URL(authorityUrl, updatedPath);
     }
 
     static String getTenant(URL authorityUrl, AuthorityType authorityType) {
         String[] segments = authorityUrl.getPath().substring(1).split("/");
-        if (authorityType == AuthorityType.B2C) {
-            if (segments.length < 3){
-                return segments[0];
-            } else {
-                return segments[1];
-            }
-        }
-        return segments[0];
+        return segments[getTenantIndex(segments, authorityType)];
+    }
+
+    private static int getTenantIndex(String[] segments, AuthorityType authorityType) {
+        return authorityType == AuthorityType.B2C && segments.length >= 3 ? 1 : 0;
     }
 
     String getUserRealmEndpoint(String username) {
