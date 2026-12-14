@@ -378,6 +378,25 @@ class ManagedIdentityTests {
             verify(httpClientMock, times(1)).send(any());
         }
 
+        @Test
+        void userAssignedResourceId_OnDefaultImds_SendsMsiResId() throws Exception {
+            ManagedIdentityId id = ManagedIdentityId.userAssignedResourceId(ManagedIdentityTestConstants.RESOURCE_ID);
+            // No endpoint variables are set, so the source is DEFAULT_TO_IMDS and not IMDS.
+            setUpCommonTest(IMDS, null, id);
+            assertEquals(DEFAULT_TO_IMDS, ManagedIdentityClient.getManagedIdentitySource());
+
+            when(httpClientMock.send(any()))
+                    .thenReturn(expectedResponse(HttpStatus.HTTP_OK, getSuccessfulResponse(ManagedIdentityTestConstants.RESOURCE)));
+
+            acquireTokenCommon(ManagedIdentityTestConstants.RESOURCE).get();
+
+            ArgumentCaptor<HttpRequest> captor = ArgumentCaptor.forClass(HttpRequest.class);
+            verify(httpClientMock).send(captor.capture());
+            String url = captor.getValue().url().toString();
+            assertTrue(url.contains("msi_res_id="), url);
+            assertFalse(url.contains("mi_res_id="), url);
+        }
+
         @ParameterizedTest
         @MethodSource("com.microsoft.aad.msal4j.ManagedIdentityTestDataProvider#createDataError")
         void managedIdentity_SharedCache(ManagedIdentitySourceType source, String endpoint) throws Exception {
