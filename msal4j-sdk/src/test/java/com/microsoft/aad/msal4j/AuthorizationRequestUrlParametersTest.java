@@ -144,4 +144,33 @@ class AuthorizationRequestUrlParametersTest {
         assertEquals(queryParameters.get("client_id"), "client_id");
         assertEquals(queryParameters.get("response_mode"), "form_post");
     }
+
+    @Test
+    void testBuilder_promptIsSentAsQueryParameter() throws UnsupportedEncodingException {
+        PublicClientApplication app = PublicClientApplication.builder("client_id").build();
+
+        AuthorizationRequestUrlParameters parameters =
+                AuthorizationRequestUrlParameters
+                        .builder("http://localhost:8080", Collections.singleton("scope"))
+                        .prompt(Prompt.CREATE)
+                        .build();
+
+        assertEquals(Prompt.CREATE, parameters.prompt());
+
+        URL authorizationUrl = app.getAuthorizationRequestUrl(parameters);
+
+        assertEquals("/common/oauth2/v2.0/authorize", authorizationUrl.getPath());
+        assertEquals("create", queryParameters(authorizationUrl).get("prompt"));
+    }
+
+    private static Map<String, String> queryParameters(URL url) throws UnsupportedEncodingException {
+        Map<String, String> queryParameters = new HashMap<>();
+        for (String pair : url.getQuery().split("&")) {
+            int idx = pair.indexOf("=");
+            queryParameters.put(
+                    URLDecoder.decode(pair.substring(0, idx), "UTF-8"),
+                    URLDecoder.decode(pair.substring(idx + 1), "UTF-8"));
+        }
+        return queryParameters;
+    }
 }
