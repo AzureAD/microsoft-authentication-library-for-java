@@ -14,6 +14,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 public class PersistenceTokenCacheAccessAspectTest {
@@ -21,141 +22,116 @@ public class PersistenceTokenCacheAccessAspectTest {
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
-    private File lockFile;
-    private InMemoryCacheAccessor accessor;
+    private String lockFilePath;
+    private String stored;
     private PersistenceTokenCacheAccessAspect aspect;
 
     @Before
-    public void init() throws Exception {
+    public void init() throws IOException {
+        lockFilePath = new File(folder.getRoot(), ".lockfile").getPath();
+
         PersistenceSettings settings = PersistenceSettings.builder("test.cache", folder.getRoot().toPath())
                 .setLockRetry(10, 1)
                 .build();
-        lockFile = new File(folder.getRoot(), ".lockfile");
-        accessor = new InMemoryCacheAccessor();
-        aspect = new PersistenceTokenCacheAccessAspect(settings, accessor);
+        aspect = new PersistenceTokenCacheAccessAspect(settings, new ICacheAccessor() {
+            public byte[] read() {
+                return stored == null ? null : stored.getBytes(StandardCharsets.UTF_8);
+            }
+
+            public void write(byte[] data) {
+                stored = new String(data, StandardCharsets.UTF_8);
+            }
+
+            public void delete() {
+                stored = null;
+            }
+        });
     }
 
     @Test
-    public void readReleasesTheLockItTook() {
-        accessor.data = "cached";
-        FakeTokenCache tokenCache = new FakeTokenCache();
-        ITokenCacheAccessContext read = context(tokenCache, false);
+    public void readLeavesTheLockFree() throws IOException {
+        stored = "cached";
+        TestCache cache = new TestCache("");
+        ITokenCacheAccessContext read = context(cache, false);
 
         aspect.beforeCacheAccess(read);
         aspect.afterCacheAccess(read);
 
-        Assert.assertEquals("cached", tokenCache.data);
+        Assert.assertEquals("cached", cache.data);
         assertLockIsFree();
     }
 
     @Test
-    public void writeReleasesTheLockAfterSaving() {
-        FakeTokenCache tokenCache = new FakeTokenCache();
-        tokenCache.data = "new data";
-        ITokenCacheAccessContext write = context(tokenCache, true);
+    public void writeSavesAndLeavesTheLockFree() throws IOException {
+        ITokenCacheAccessContext write = context(new TestCache("new data"), true);
 
         aspect.beforeCacheAccess(write);
         aspect.afterCacheAccess(write);
 
-        Assert.assertEquals("new data", accessor.data);
+        Assert.assertEquals("new data", stored);
         assertLockIsFree();
     }
 
     // A read that finds the cache file unchanged never takes the lock, so finishing it must not release the
-    // lock that a write in progress holds.
+    // lock of a write that is still in progress.
     @Test
-    public void readThatSkippedTheLockDoesNotReleaseAWritersLock() {
-        ITokenCacheAccessContext write = context(new FakeTokenCache(), true);
+    public void readThatSkippedTheLockKeepsAWritersLock() throws IOException {
+        ITokenCacheAccessContext write = context(new TestCache(""), true);
         aspect.beforeCacheAccess(write);
 
-        ITokenCacheAccessContext read = context(new FakeTokenCache(), false);
+        ITokenCacheAccessContext read = context(new TestCache(""), false);
         aspect.beforeCacheAccess(read);
         aspect.afterCacheAccess(read);
 
-        assertLockIsHeld();
+        try {
+            new CrossProcessCacheFileLock(lockFilePath, 10, 1).lock();
+            Assert.fail("The writer's lock was released by the read");
+        } catch (CacheFileLockAcquisitionException expected) {
+        }
 
         aspect.afterCacheAccess(write);
         assertLockIsFree();
     }
 
-    private void assertLockIsFree() {
-        CrossProcessCacheFileLock probe = new CrossProcessCacheFileLock(lockFile.getPath(), 10, 1);
-        try {
-            probe.lock();
-        } catch (CacheFileLockAcquisitionException e) {
-            Assert.fail("The lock should have been released");
-        }
-        try {
-            probe.unlock();
-        } catch (java.io.IOException e) {
-            Assert.fail(e.getMessage());
-        }
+    private void assertLockIsFree() throws IOException {
+        CrossProcessCacheFileLock probe = new CrossProcessCacheFileLock(lockFilePath, 10, 1);
+        probe.lock();
+        probe.unlock();
     }
 
-    private void assertLockIsHeld() {
-        CrossProcessCacheFileLock probe = new CrossProcessCacheFileLock(lockFile.getPath(), 10, 1);
-        try {
-            probe.lock();
-            Assert.fail("The lock should still be held");
-        } catch (CacheFileLockAcquisitionException expected) {
-            // another holder has it
-        }
-    }
-
-    private ITokenCacheAccessContext context(ITokenCache tokenCache, boolean hasCacheChanged) {
+    private static ITokenCacheAccessContext context(ITokenCache cache, boolean hasCacheChanged) {
         return new ITokenCacheAccessContext() {
-            @Override
             public ITokenCache tokenCache() {
-                return tokenCache;
+                return cache;
             }
 
-            @Override
             public String clientId() {
                 return "client";
             }
 
-            @Override
             public IAccount account() {
                 return null;
             }
 
-            @Override
             public boolean hasCacheChanged() {
                 return hasCacheChanged;
             }
         };
     }
 
-    private static class FakeTokenCache implements ITokenCache {
-        String data = "";
+    private static class TestCache implements ITokenCache {
+        String data;
 
-        @Override
+        TestCache(String data) {
+            this.data = data;
+        }
+
         public void deserialize(String data) {
             this.data = data;
         }
 
-        @Override
         public String serialize() {
             return data;
-        }
-    }
-
-    private static class InMemoryCacheAccessor implements ICacheAccessor {
-        String data;
-
-        @Override
-        public byte[] read() {
-            return data == null ? null : data.getBytes(StandardCharsets.UTF_8);
-        }
-
-        @Override
-        public void write(byte[] data) {
-            this.data = new String(data, StandardCharsets.UTF_8);
-        }
-
-        @Override
-        public void delete() {
-            data = null;
         }
     }
 }

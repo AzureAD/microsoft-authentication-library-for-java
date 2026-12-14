@@ -42,6 +42,12 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
         return parameters.getCacheDirectoryPath() + File.separator + parameters.getCacheFileName();
     }
 
+    private CrossProcessCacheFileLock createLock() {
+        return new CrossProcessCacheFileLock(getCacheLockFilePath(),
+                parameters.getLockRetryDelayMilliseconds(),
+                parameters.getLockRetryNumber());
+    }
+
     private void createCacheFileIfNotExist() throws IOException {
         Files.createDirectories(parameters.getCacheDirectoryPath());
 
@@ -51,7 +57,7 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
     }
 
     /**
-     * Uses the given accessor instead of the platform's secret storage.
+     * Uses the given accessor instead of the platform's secret storage, so the locking can be tested anywhere.
      */
     PersistenceTokenCacheAccessAspect(PersistenceSettings persistenceSettings, ICacheAccessor cacheAccessor) throws IOException {
         this.parameters = persistenceSettings;
@@ -59,9 +65,7 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
 
         createCacheFileIfNotExist();
 
-        lock = new CrossProcessCacheFileLock(getCacheLockFilePath(),
-                persistenceSettings.getLockRetryDelayMilliseconds(),
-                persistenceSettings.getLockRetryNumber());
+        lock = createLock();
     }
 
     public PersistenceTokenCacheAccessAspect(PersistenceSettings persistenceSettings) throws IOException {
@@ -71,9 +75,7 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
 
         String cacheFilePath = getCacheFilePath();
 
-        lock = new CrossProcessCacheFileLock(getCacheLockFilePath(),
-                persistenceSettings.getLockRetryDelayMilliseconds(),
-                persistenceSettings.getLockRetryNumber());
+        lock = createLock();
 
         if (Platform.isMac()) {
             cacheAccessor = new KeyChainAccessor(
@@ -153,21 +155,20 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
 
     @Override
     public void afterCacheAccess(ITokenCacheAccessContext iTokenCacheAccessContext) {
-        if (isReadAccess(iTokenCacheAccessContext)) {
-            // A read has nothing left to release: beforeCacheAccess either returned without taking the lock
-            // (the cache file had not changed) or already released it after reading. Unlocking here would
-            // release a lock that a concurrent write is holding, or fail on one that is already released.
-            return;
-        }
-
         try {
-            cacheAccessor.write(iTokenCacheAccessContext.tokenCache().serialize().getBytes(StandardCharsets.UTF_8));
-            updateLastSeenCacheFileModifiedTimestamp();
+            if (isWriteAccess(iTokenCacheAccessContext)) {
+                cacheAccessor.write(iTokenCacheAccessContext.tokenCache().serialize().getBytes(StandardCharsets.UTF_8));
+                updateLastSeenCacheFileModifiedTimestamp();
+            }
         } finally {
-            try {
-                lock.unlock();
-            } catch (IOException e) {
-                LOG.error(e.getMessage());
+            // Only a write still holds the lock here. A read either never took it (the cache file had not
+            // changed) or already released it at the end of beforeCacheAccess.
+            if (lock != null && isWriteAccess(iTokenCacheAccessContext)) {
+                try {
+                    lock.unlock();
+                } catch (IOException e) {
+                    LOG.error(e.getMessage());
+                }
             }
         }
     }
