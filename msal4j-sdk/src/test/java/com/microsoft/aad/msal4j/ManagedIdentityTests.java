@@ -178,7 +178,7 @@ class ManagedIdentityTests {
 
         // Configure idType-specific parameters
         if (id.getIdType() != ManagedIdentityId.systemAssigned().getIdType()) {
-            configureIdentitySpecificParameters(id, queryParameters);
+            configureIdentitySpecificParameters(source, id, queryParameters);
         }
 
         if (!queryParameters.isEmpty()) {
@@ -225,7 +225,8 @@ class ManagedIdentityTests {
         }
     }
 
-    private void configureIdentitySpecificParameters(ManagedIdentityId id, Map<String, String> queryParameters) {
+    private void configureIdentitySpecificParameters(ManagedIdentitySourceType source, ManagedIdentityId id,
+                                                     Map<String, String> queryParameters) {
         switch (id.getIdType()) {
             case SYSTEM_ASSIGNED:
                 break;
@@ -233,8 +234,11 @@ class ManagedIdentityTests {
                 queryParameters.put("client_id", id.getUserAssignedId());
                 break;
             case RESOURCE_ID:
-                if (ManagedIdentityClient.getManagedIdentitySource() == ManagedIdentitySourceType.IMDS
-                        || ManagedIdentityClient.getManagedIdentitySource() == ManagedIdentitySourceType.AZURE_ARC) {
+                // Decided from the source the test configured, not by asking the code under test: IMDS (which
+                // is also the default when no endpoint variables are set) and Azure Arc only take msi_res_id.
+                if (source == ManagedIdentitySourceType.IMDS
+                        || source == ManagedIdentitySourceType.DEFAULT_TO_IMDS
+                        || source == ManagedIdentitySourceType.AZURE_ARC) {
                     queryParameters.put(Constants.MANAGED_IDENTITY_RESOURCE_ID_IMDS, id.getUserAssignedId());
                 } else {
                     queryParameters.put(Constants.MANAGED_IDENTITY_RESOURCE_ID, id.getUserAssignedId());
