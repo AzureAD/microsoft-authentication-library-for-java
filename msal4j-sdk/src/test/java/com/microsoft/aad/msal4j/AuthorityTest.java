@@ -191,7 +191,7 @@ class AuthorityTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"common", "organizations", "consumers", "contoso.onmicrosoft.com",
-            "d57fb3d4-4b5a-4144-9328-9c1f7d58179d", "otherTenant"})
+            "d57fb3d4-4b5a-4144-9328-9c1f7d58179d", "otherTenant", Constants.MANAGED_IDENTITY_DEFAULT_TENTANT})
     void testReplaceTenantAcceptsTenantIdentifiers(String tenant) throws Exception {
         URL updated = Authority.replaceTenant(new URL("https://login.microsoftonline.com/common/"), tenant);
 
@@ -202,7 +202,7 @@ class AuthorityTest {
     @NullAndEmptySource
     @ValueSource(strings = {" ", "tenant name", "tenant/path", "tenant\\path", "tenant?query",
             "tenant#fragment", "tenant%2fpath", "tenant:port", "tenant@host", ".", "..",
-            "tenant\n", "tenant\t"})
+            "tenant\n", "tenant\t", "tenant_name"})
     void testReplaceTenantRejectsInvalidTenantIdentifiers(String tenant) throws Exception {
         URL original = new URL("https://login.microsoftonline.com/common/");
 

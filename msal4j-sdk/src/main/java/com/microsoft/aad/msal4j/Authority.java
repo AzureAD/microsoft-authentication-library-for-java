@@ -145,7 +145,9 @@ abstract class Authority {
 
     static URL replaceTenant(URL authorityUrl, String newTenant) throws MalformedURLException {
         ParameterValidationUtils.validateNotBlank("tenant", newTenant);
-        if (!newTenant.matches("[a-zA-Z0-9][a-zA-Z0-9.-]*")) {
+        // Managed identity uses an internal tenant sentinel which contains an underscore
+        if (!Constants.MANAGED_IDENTITY_DEFAULT_TENTANT.equals(newTenant)
+                && !newTenant.matches("[a-zA-Z0-9][a-zA-Z0-9.-]*")) {
             throw new IllegalArgumentException("tenant must be a tenant ID, domain name, or tenant alias");
         }
 
