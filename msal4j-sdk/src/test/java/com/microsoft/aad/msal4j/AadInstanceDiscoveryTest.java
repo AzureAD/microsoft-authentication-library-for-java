@@ -15,6 +15,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,6 +50,7 @@ class AadInstanceDiscoveryTest {
     @BeforeEach
     public void setup() {
         AadInstanceDiscoveryProvider.cache.clear();
+        AadInstanceDiscoveryProvider.unvalidatedHosts.clear();
     }
 
     @Test
@@ -368,6 +370,172 @@ class AadInstanceDiscoveryTest {
 
         return new ClientCredentialRequest(parameters, app,
                 new RequestContext(app, PublicApi.ACQUIRE_TOKEN_FOR_CLIENT, parameters), null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"network_error", "server_error", "invalid_response"})
+    void unknownAuthority_failedDiscoveryWithValidation_throws(String failure) throws Exception {
+        ConfidentialClientApplication app = application(CUSTOM_AUTHORITY, failingInstanceDiscoveryClient(failure));
+        URL authority = new URL(app.authority());
+
+        MsalClientException ex = assertThrows(MsalClientException.class, () ->
+                AadInstanceDiscoveryProvider.getMetadataEntry(
+                        authority, true, clientCredentialRequest(app), app.serviceBundle()));
+
+        assertEquals(AuthenticationErrorCode.AUTHORITY_VALIDATION_FAILED, ex.errorCode());
+        assertFalse(AadInstanceDiscoveryProvider.cache.containsKey(authority.getHost()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"network_error", "server_error", "invalid_response"})
+    void unknownAuthority_failedDiscoveryWithoutValidation_usesFallbackMetadata(String failure) throws Exception {
+        ConfidentialClientApplication app = application(CUSTOM_AUTHORITY, failingInstanceDiscoveryClient(failure));
+        URL authority = new URL(app.authority());
+
+        InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                authority, false, clientCredentialRequest(app), app.serviceBundle());
+
+        assertEquals(authority.getHost(), entry.preferredNetwork());
+        assertEquals(authority.getHost(), entry.preferredCache());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"network_error", "server_error", "invalid_response"})
+    void knownAuthority_failedDiscoveryWithValidation_usesKnownMetadata(String failure) throws Exception {
+        ConfidentialClientApplication app = application("https://login.microsoftonline.com/my_tenant/",
+                failingInstanceDiscoveryClient(failure));
+        URL authority = new URL(app.authority());
+
+        InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                authority, true, clientCredentialRequest(app), app.serviceBundle());
+
+        assertValidResponse(entry);
+    }
+
+    @Test
+    void unvalidatedCachedAuthority_isValidatedBeforeUse() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                .statusCode(HttpStatus.HTTP_BAD_REQUEST)
+                .body("{\"error\":\"invalid_instance\",\"error_description\":\"Unknown or invalid instance.\"}"));
+        URL authority = cacheUnvalidatedMetadata(httpClient);
+
+        ConfidentialClientApplication app = application(CUSTOM_AUTHORITY, httpClient);
+        MsalServiceException ex = assertThrows(MsalServiceException.class, () ->
+                AadInstanceDiscoveryProvider.getMetadataEntry(
+                        authority, true, clientCredentialRequest(app), app.serviceBundle()));
+
+        assertEquals(AuthenticationErrorCode.INVALID_INSTANCE, ex.errorCode());
+    }
+
+    @Test
+    void unvalidatedCachedAuthority_successfulDiscoveryIsOnlyPerformedOnce() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                .statusCode(HttpStatus.HTTP_OK)
+                .body("{\"tenant_discovery_endpoint\":\"" + CUSTOM_AUTHORITY + "v2.0/.well-known/openid-configuration\"," +
+                        "\"api-version\":\"1.1\",\"metadata\":[]}"));
+        URL authority = cacheUnvalidatedMetadata(httpClient);
+
+        ConfidentialClientApplication app = application(CUSTOM_AUTHORITY, httpClient);
+        for (int i = 0; i < 2; i++) {
+            InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                    authority, true, clientCredentialRequest(app), app.serviceBundle());
+            assertEquals(authority.getHost(), entry.preferredNetwork());
+        }
+
+        verify(httpClient, org.mockito.Mockito.times(1)).send(any(HttpRequest.class));
+    }
+
+    @Test
+    void developerProvidedMetadata_isUsedWithValidation() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        URL authority = cacheUnvalidatedMetadata(httpClient);
+
+        ConfidentialClientApplication app = ConfidentialClientApplication.builder(
+                        "client_id", ClientCredentialFactory.createFromSecret("secret"))
+                .authority(CUSTOM_AUTHORITY)
+                .aadInstanceDiscoveryResponse(instanceDiscoveryValidResponse)
+                .httpClient(httpClient)
+                .build();
+
+        InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                authority, true, clientCredentialRequest(app), app.serviceBundle());
+
+        assertNotNull(entry);
+        verify(httpClient, org.mockito.Mockito.never()).send(any(HttpRequest.class));
+    }
+
+    @Test
+    void unknownAuthorityWithRegion_failedDiscoveryWithValidation_throwsForEveryRequest() throws Exception {
+        ConfidentialClientApplication app = ConfidentialClientApplication.builder(
+                        "client_id", ClientCredentialFactory.createFromSecret("secret"))
+                .authority(CUSTOM_AUTHORITY)
+                .azureRegion("eastus")
+                .httpClient(failingInstanceDiscoveryClient("network_error"))
+                .build();
+        MsalRequest msalRequest = clientCredentialRequest(app);
+        URL authority = new URL(app.authority());
+
+        try (MockedStatic<AadInstanceDiscoveryProvider> mocked = mockStatic(AadInstanceDiscoveryProvider.class,
+                CALLS_REAL_METHODS)) {
+            mocked.when(() -> AadInstanceDiscoveryProvider.discoverRegion(msalRequest,
+                    app.serviceBundle())).thenReturn(null);
+
+            //The regional metadata cached during the first request must not be used without validation
+            for (int i = 0; i < 2; i++) {
+                MsalClientException ex = assertThrows(MsalClientException.class, () ->
+                        AadInstanceDiscoveryProvider.getMetadataEntry(
+                                authority, true, msalRequest, app.serviceBundle()));
+                assertEquals(AuthenticationErrorCode.AUTHORITY_VALIDATION_FAILED, ex.errorCode());
+            }
+        }
+    }
+
+    private static final String CUSTOM_AUTHORITY = "https://login.contoso.com/my_tenant/";
+
+    private ConfidentialClientApplication application(String authority, IHttpClient httpClient) throws Exception {
+        return ConfidentialClientApplication.builder("client_id", ClientCredentialFactory.createFromSecret("secret"))
+                .authority(authority)
+                .httpClient(httpClient)
+                .build();
+    }
+
+    //Caches default metadata for the custom authority host, as done for applications which disable instance discovery
+    private URL cacheUnvalidatedMetadata(IHttpClient httpClient) throws Exception {
+        ConfidentialClientApplication app = ConfidentialClientApplication.builder(
+                        "client_id", ClientCredentialFactory.createFromSecret("secret"))
+                .authority(CUSTOM_AUTHORITY)
+                .instanceDiscovery(false)
+                .httpClient(httpClient)
+                .build();
+        URL authority = new URL(app.authority());
+
+        AadInstanceDiscoveryProvider.getMetadataEntry(authority, true, clientCredentialRequest(app), app.serviceBundle());
+
+        assertTrue(AadInstanceDiscoveryProvider.cache.containsKey(authority.getHost()));
+        verify(httpClient, org.mockito.Mockito.never()).send(any(HttpRequest.class));
+        return authority;
+    }
+
+    private IHttpClient failingInstanceDiscoveryClient(String failure) throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        switch (failure) {
+            case "network_error":
+                org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class)))
+                        .thenThrow(new java.net.SocketException("Network is unreachable"));
+                break;
+            case "server_error":
+                org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                        .statusCode(HttpStatus.HTTP_INTERNAL_ERROR)
+                        .body("{\"error\":\"server_error\",\"error_description\":\"Internal server error\"}"));
+                break;
+            default:
+                org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                        .statusCode(HttpStatus.HTTP_OK)
+                        .body("not a JSON response"));
+        }
+        return httpClient;
     }
 
     @Test

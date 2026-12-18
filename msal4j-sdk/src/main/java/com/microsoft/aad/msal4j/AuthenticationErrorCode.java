@@ -168,6 +168,14 @@ public class AuthenticationErrorCode {
     public static final String INVALID_INSTANCE = "invalid_instance";
 
     /**
+     * Indicates that authority validation is enabled, but MSAL could not validate the authority because the
+     * instance discovery request failed, such as from a network error, server error, or invalid response.
+     * Authority validation should only be disabled if the authority is trusted. For more details, see
+     * https://aka.ms/msal4j-instance-discovery
+     */
+    public static final String AUTHORITY_VALIDATION_FAILED = "authority_validation_failed";
+
+    /**
      * Indicates that a region does not follow the Azure region naming convention, which is lowercase alphanumeric
      * characters and hyphens starting with a letter, such as 'westus' or 'east-us-2'. Regions are used to build
      * authority hosts, so any other value could result in requests being made against a malformed URL. The region
