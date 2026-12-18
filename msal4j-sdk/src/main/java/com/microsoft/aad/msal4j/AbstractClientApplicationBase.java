@@ -573,7 +573,7 @@ public abstract class AbstractClientApplicationBase extends AbstractApplicationB
         );
 
         if (aadAadInstanceDiscoveryResponse != null) {
-            AadInstanceDiscoveryProvider.cacheInstanceDiscoveryResponse(
+            AadInstanceDiscoveryProvider.cacheValidatedInstanceDiscoveryResponse(
                     authenticationAuthority.host,
                     aadAadInstanceDiscoveryResponse);
         }
