@@ -50,6 +50,7 @@ interface IAcquireTokenParameters {
      * <p>
      * When specified, this value overrides the tenant specified in the application's authority URL.
      * It can be a tenant ID (GUID), domain name, or one of the special values like "common" or "organizations".
+     * The value must start with an ASCII letter or digit and contain only ASCII letters, digits, dots, or hyphens.
      *
      * @return The tenant identifier to use for the token request, or null to use the tenant from the authority URL.
      */
