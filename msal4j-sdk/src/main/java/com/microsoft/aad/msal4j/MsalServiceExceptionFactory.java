@@ -4,6 +4,7 @@
 package com.microsoft.aad.msal4j;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -22,7 +23,15 @@ class MsalServiceExceptionFactory {
                     AuthenticationErrorCode.UNKNOWN);
         }
 
-        ErrorResponse errorResponse = JsonHelper.convertJsonStringToJsonSerializableObject(responseBody, ErrorResponse::fromJson);
+        ErrorResponse errorResponse;
+        try {
+            errorResponse = JsonHelper.convertJsonStringToJsonSerializableObject(responseBody, ErrorResponse::fromJson);
+        } catch (MsalJsonParsingException e) {
+            // Not every error comes from the identity service in the documented JSON format: a gateway or proxy
+            // in front of it can answer a 429 or 503 with plain text or HTML. Report the HTTP error instead of
+            // a JSON parsing failure that hides the status code and the Retry-After header.
+            return unknownServiceException(response, responseBody);
+        }
 
         if (errorResponse.error() != null &&
                 errorResponse.error().equalsIgnoreCase(AuthenticationErrorCode.INVALID_GRANT) && isInteractionRequired(errorResponse.subError)) {
@@ -38,12 +47,21 @@ class MsalServiceExceptionFactory {
                     response.headers());
         }
 
+        return unknownServiceException(response, responseBody);
+    }
+
+    private static MsalServiceException unknownServiceException(IHttpResponse response, String responseBody) {
+        ErrorResponse unknown = new ErrorResponse();
+        unknown.error = AuthenticationErrorCode.UNKNOWN;
+        unknown.errorDescription = String.format(
+                "Unknown service exception. Http request returned status code: %s with http body: %s",
+                response.statusCode(),
+                responseBody);
+        unknown.statusCode(response.statusCode());
+
         return new MsalServiceException(
-                String.format(
-                        "Unknown service exception. Http request returned status code: %s with http body: %s",
-                        response.statusCode(),
-                        responseBody),
-                AuthenticationErrorCode.UNKNOWN);
+                unknown,
+                response.headers() != null ? response.headers() : Collections.emptyMap());
     }
 
     private static boolean isInteractionRequired(String subError) {
