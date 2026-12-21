@@ -15,7 +15,8 @@ public class TestConstants {
     public static final String MICROSOFT_AUTHORITY_HOST = "https://login.microsoftonline.com/";
     public static final String MICROSOFT_AUTHORITY_BASIC_HOST = "login.microsoftonline.com";
     public static final String MICROSOFT_AUTHORITY_HOST_WITH_PORT = "https://login.microsoftonline.com:443/";
-    public static final String MICROSOFT_AUTHORITY_TENANT = "msidlab4.onmicrosoft.com";
+    // ID4SLAB1 lab tenant
+    public static final String MICROSOFT_AUTHORITY_TENANT = "10c419d4-4a50-45b2-aa4e-919fb84df24f";
 
     public static final String ORGANIZATIONS_AUTHORITY = MICROSOFT_AUTHORITY_HOST + "organizations/";
     public static final String COMMON_AUTHORITY = MICROSOFT_AUTHORITY_HOST + "common/";
@@ -42,7 +43,7 @@ public class TestConstants {
 
     public static final String ARLINGTON_TENANT_ID = "45ff0c17-f8b5-489b-b7fd-2fedebbec0c4";
 
-    // Agentic / FMI / FIC integration test configuration (MSID Lab 4)
+    // Agentic / FMI / FIC integration test configuration (ID4SLAB1)
     public static final String AGENTIC_TENANT_ID = "10c419d4-4a50-45b2-aa4e-919fb84df24f";
     public static final String AGENTIC_BLUEPRINT_CLIENT_ID = "aab5089d-e764-47e3-9f28-cc11c2513821";
     public static final String AGENTIC_RMA_CLIENT_ID = "3bf56293-fbb5-42bd-a407-248ba7431a8c";
