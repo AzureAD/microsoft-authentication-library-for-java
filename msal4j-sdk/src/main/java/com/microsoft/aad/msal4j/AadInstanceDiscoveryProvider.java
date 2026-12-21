@@ -46,10 +46,10 @@ class AadInstanceDiscoveryProvider {
 
     static ConcurrentHashMap<String, InstanceDiscoveryMetadataEntry> cache = new ConcurrentHashMap<>();
 
-    //Hosts with cached metadata that was not confirmed by instance discovery, such as fallback entries or entries
-    //  cached for applications that disabled authority validation. The cache is shared by all applications, so
-    //  applications that validate authorities must not rely on these entries.
-    static final Set<String> unvalidatedHosts = ConcurrentHashMap.newKeySet();
+    //Hosts whose metadata was confirmed by instance discovery or provided by the application, plus regional hosts
+    //  derived from them. The cache is shared by all applications, so applications that validate authorities only
+    //  rely on cached entries for these hosts and for well-known Microsoft hosts.
+    static final Set<String> validatedHosts = ConcurrentHashMap.newKeySet();
 
     static {
         TRUSTED_SOVEREIGN_HOSTS_SET.addAll(Arrays.asList(
@@ -76,28 +76,32 @@ class AadInstanceDiscoveryProvider {
                                                            boolean validateAuthority,
                                                            MsalRequest msalRequest,
                                                            ServiceBundle serviceBundle) {
-        String host = authorityUrl.getHost();
+        String originalHost = authorityUrl.getHost();
+        String host = originalHost;
 
         //If instanceDiscovery flag set to false OR this is a managed identity scenario, cache a basic instance metadata entry to skip this and future lookups
         if (msalRequest.application() instanceof ManagedIdentityApplication || !((AbstractClientApplicationBase) msalRequest.application()).instanceDiscovery()) {
             if (cache.get(host) == null) {
                 LOG.debug("Instance discovery set to false, caching a default entry.");
-                markUnvalidated(host);
                 cacheInstanceDiscoveryMetadata(host);
             }
             return cache.get(host);
         }
 
+        AbstractClientApplicationBase application = (AbstractClientApplicationBase) msalRequest.application();
+        boolean useRegionalEndpoint = shouldUseRegionalEndpoint(msalRequest);
+        boolean validationRequired = isAuthorityValidationRequired(validateAuthority, msalRequest);
+
         //If a region was set by an app developer or previously found through autodetection, adjust the authority host to use it
-        if (shouldUseRegionalEndpoint(msalRequest) && ((AbstractClientApplicationBase) msalRequest.application()).azureRegion() != null) {
-            host = getRegionalizedHost(authorityUrl.getHost(), ((AbstractClientApplicationBase) msalRequest.application()).azureRegion());
+        if (useRegionalEndpoint && application.azureRegion() != null) {
+            host = getRegionalizedHost(originalHost, application.azureRegion());
         }
 
         //If there is no cached instance metadata, do instance discovery cache the result
         if (cache.get(host) == null) {
             LOG.debug("No cached instance metadata, will attempt instance discovery.");
 
-            if (shouldUseRegionalEndpoint(msalRequest)) {
+            if (useRegionalEndpoint) {
                 LOG.debug("Region API used, will attempt to discover Azure region.");
 
                 //Server side telemetry requires the result from region discovery when any part of the region API is used
@@ -105,26 +109,34 @@ class AadInstanceDiscoveryProvider {
 
                 //If region autodetection is enabled and a specific region was not already set, set the application's
                 // region to the discovered region so that future requests can skip the IMDS endpoint call
-                if (((AbstractClientApplicationBase) msalRequest.application()).azureRegion() == null
-                        && ((AbstractClientApplicationBase) msalRequest.application()).autoDetectRegion()
+                if (application.azureRegion() == null
+                        && application.autoDetectRegion()
                         && detectedRegion != null) {
                     LOG.debug("Region autodetection found {}, this region will be used for future calls.", detectedRegion);
 
                     //The regional host is built first so that a region which cannot be used is not stored on the
                     //  application, where it would affect every later request made by that application
-                    host = getRegionalizedHost(authorityUrl.getHost(), detectedRegion);
-                    ((AbstractClientApplicationBase) msalRequest.application()).azureRegion = detectedRegion;
+                    host = getRegionalizedHost(originalHost, detectedRegion);
+                    application.azureRegion = detectedRegion;
                 }
 
-                cacheRegionInstanceMetadata(authorityUrl.getHost(), host);
                 serviceBundle.getServerSideTelemetry().getCurrentRequest().regionOutcome(
-                        determineRegionOutcome(detectedRegion, ((AbstractClientApplicationBase) msalRequest.application()).azureRegion(), ((AbstractClientApplicationBase) msalRequest.application()).autoDetectRegion()));
+                        determineRegionOutcome(detectedRegion, application.azureRegion(), application.autoDetectRegion()));
             }
 
             doInstanceDiscoveryAndCache(authorityUrl, validateAuthority, msalRequest, serviceBundle);
-        } else if (requiresAuthorityValidation(authorityUrl.getHost(), validateAuthority, msalRequest)) {
-            LOG.debug("Cached instance metadata for {} was not validated, will attempt instance discovery.", authorityUrl.getHost());
+        } else if (validationRequired && !isValidatedHost(originalHost)) {
+            LOG.debug("Cached instance metadata for {} was not validated, will attempt instance discovery.", originalHost);
             doInstanceDiscoveryAndCache(authorityUrl, validateAuthority, msalRequest, serviceBundle);
+        }
+
+        if (validationRequired && !isValidatedHost(originalHost)) {
+            throw authorityValidationFailedException(originalHost);
+        }
+
+        //Regional metadata is only cached once the authority it was derived from has been handled by instance discovery
+        if (!host.equalsIgnoreCase(originalHost)) {
+            cacheRegionInstanceMetadata(originalHost, host);
         }
 
         return cache.get(host);
@@ -200,7 +212,17 @@ class AadInstanceDiscoveryProvider {
         Set<String> aliases = new HashSet<>();
         aliases.add(originalHost);
 
-        cache.putIfAbsent(regionalHost,  new InstanceDiscoveryMetadataEntry(regionalHost, originalHost, aliases));
+        InstanceDiscoveryMetadataEntry regionalEntry = new InstanceDiscoveryMetadataEntry(regionalHost, originalHost, aliases);
+
+        //A regional host is trusted to the same extent as the host it was derived from
+        if (isValidatedHost(originalHost)) {
+            if (!validatedHosts.contains(normalizeHost(regionalHost)) || !cache.containsKey(regionalHost)) {
+                cache.put(regionalHost, regionalEntry);
+                validatedHosts.add(normalizeHost(regionalHost));
+            }
+        } else {
+            cache.putIfAbsent(regionalHost, regionalEntry);
+        }
     }
 
     /**
@@ -221,15 +243,15 @@ class AadInstanceDiscoveryProvider {
                 AuthenticationErrorCode.INVALID_REGION);
     }
 
-    private static String getRegionalizedHost(String host, String region) {
+    static String getRegionalizedHost(String host, String region) {
         String regionalizedHost;
 
         if (region == null){
             return host;
         }
 
-        //Cached calls may already have the regionalized authority, so if region info is already in the host just return as-is
-        if (host.contains(region)) {
+        //Cached calls may already have the regionalized authority, so if the host already starts with the region just return as-is
+        if (host.toLowerCase(Locale.ROOT).startsWith(region + ".")) {
             return host;
         }
 
@@ -448,10 +470,6 @@ class AadInstanceDiscoveryProvider {
         AadInstanceDiscoveryResponse aadInstanceDiscoveryResponse = null;
         String host = authorityUrl.getHost();
 
-        //The host is only treated as validated once instance discovery succeeds, so that any metadata cached before a
-        //  failure (such as a regional entry) is not used by later requests that validate the authority
-        markUnvalidated(host);
-
         if (msalRequest.application().authenticationAuthority.authorityType.equals(AuthorityType.AAD)) {
             try {
                 aadInstanceDiscoveryResponse = sendInstanceDiscoveryRequest(authorityUrl, msalRequest, serviceBundle);
@@ -489,16 +507,20 @@ class AadInstanceDiscoveryProvider {
         if (validateAuthority && !isKnownHost(host)) {
             LOG.warn("Instance discovery request failed and the authority could not be validated for {}. Error: {}",
                     host, ex.getMessage());
-            throw new MsalClientException(String.format(
-                    "Unable to validate the authority host '%s' because the instance discovery request failed. " +
-                            "Authority validation can only be disabled if the authority is trusted. " +
-                            "For more information, see https://aka.ms/msal4j-instance-discovery", host),
-                    AuthenticationErrorCode.AUTHORITY_VALIDATION_FAILED);
+            throw authorityValidationFailedException(host);
         }
 
         LOG.warn("Instance discovery request failed. MSAL will use fallback instance metadata for {}. Error: {}",
                 host, ex.getMessage());
         cacheInstanceDiscoveryMetadata(host);
+    }
+
+    private static MsalClientException authorityValidationFailedException(String host) {
+        return new MsalClientException(String.format(
+                "Unable to validate the authority host '%s' because the instance discovery request failed. " +
+                        "Authority validation can only be disabled if the authority is trusted. " +
+                        "For more information, see https://aka.ms/msal4j-instance-discovery", host),
+                AuthenticationErrorCode.AUTHORITY_VALIDATION_FAILED);
     }
 
     /**
@@ -508,26 +530,26 @@ class AadInstanceDiscoveryProvider {
     static void cacheValidatedInstanceDiscoveryResponse(String host, AadInstanceDiscoveryResponse aadInstanceDiscoveryResponse) {
         cacheInstanceDiscoveryResponse(host, aadInstanceDiscoveryResponse);
 
-        unvalidatedHosts.remove(normalizeHost(host));
+        validatedHosts.add(normalizeHost(host));
         if (aadInstanceDiscoveryResponse.metadata() != null) {
             for (InstanceDiscoveryMetadataEntry entry : aadInstanceDiscoveryResponse.metadata()) {
                 for (String alias : entry.aliases()) {
-                    unvalidatedHosts.remove(normalizeHost(alias));
+                    validatedHosts.add(normalizeHost(alias));
+                }
+                if (entry.preferredNetwork() != null) {
+                    validatedHosts.add(normalizeHost(entry.preferredNetwork()));
                 }
             }
         }
     }
 
-    private static boolean requiresAuthorityValidation(String host, boolean validateAuthority, MsalRequest msalRequest) {
+    private static boolean isAuthorityValidationRequired(boolean validateAuthority, MsalRequest msalRequest) {
         return validateAuthority
-                && msalRequest.application().authenticationAuthority.authorityType.equals(AuthorityType.AAD)
-                && unvalidatedHosts.contains(normalizeHost(host));
+                && msalRequest.application().authenticationAuthority.authorityType.equals(AuthorityType.AAD);
     }
 
-    private static void markUnvalidated(String host) {
-        if (!isKnownHost(host)) {
-            unvalidatedHosts.add(normalizeHost(host));
-        }
+    private static boolean isValidatedHost(String host) {
+        return isKnownHost(host) || validatedHosts.contains(normalizeHost(host));
     }
 
     private static boolean isKnownHost(String host) {

@@ -50,7 +50,7 @@ class AadInstanceDiscoveryTest {
     @BeforeEach
     public void setup() {
         AadInstanceDiscoveryProvider.cache.clear();
-        AadInstanceDiscoveryProvider.unvalidatedHosts.clear();
+        AadInstanceDiscoveryProvider.validatedHosts.clear();
     }
 
     @Test
@@ -492,7 +492,120 @@ class AadInstanceDiscoveryTest {
         }
     }
 
+    @Test
+    void unknownAuthorityWithRegion_failedValidation_doesNotCacheRegionalMetadata() throws Exception {
+        ConfidentialClientApplication app = regionalApplication(CUSTOM_AUTHORITY, invalidInstanceClient(), true);
+        MsalRequest msalRequest = clientCredentialRequest(app);
+        URL authority = new URL(app.authority());
+
+        try (MockedStatic<AadInstanceDiscoveryProvider> mocked = mockStatic(AadInstanceDiscoveryProvider.class,
+                CALLS_REAL_METHODS)) {
+            mocked.when(() -> AadInstanceDiscoveryProvider.discoverRegion(msalRequest,
+                    app.serviceBundle())).thenReturn(null);
+
+            assertThrows(MsalServiceException.class, () ->
+                    AadInstanceDiscoveryProvider.getMetadataEntry(authority, true, msalRequest, app.serviceBundle()));
+        }
+
+        assertFalse(AadInstanceDiscoveryProvider.cache.containsKey(CUSTOM_REGIONAL_HOST));
+    }
+
+    @Test
+    void regionalMetadataOfUnvalidatedAuthority_isNotUsedWithValidation() throws Exception {
+        //An application that does not validate its authority caches fallback and regional metadata
+        ConfidentialClientApplication unvalidatedApp = regionalApplication(CUSTOM_AUTHORITY,
+                failingInstanceDiscoveryClient("network_error"), false);
+        MsalRequest unvalidatedRequest = clientCredentialRequest(unvalidatedApp);
+
+        try (MockedStatic<AadInstanceDiscoveryProvider> mocked = mockStatic(AadInstanceDiscoveryProvider.class,
+                CALLS_REAL_METHODS)) {
+            mocked.when(() -> AadInstanceDiscoveryProvider.discoverRegion(unvalidatedRequest,
+                    unvalidatedApp.serviceBundle())).thenReturn(null);
+
+            InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                    new URL(unvalidatedApp.authority()), false, unvalidatedRequest, unvalidatedApp.serviceBundle());
+            assertEquals(CUSTOM_REGIONAL_HOST, entry.preferredNetwork());
+        }
+
+        //Applications that validate the same authority, or the regional host directly, must not rely on that metadata
+        IHttpClient httpClient = invalidInstanceClient();
+        ConfidentialClientApplication regionalApp = regionalApplication(CUSTOM_AUTHORITY, httpClient, true);
+        MsalRequest regionalRequest = clientCredentialRequest(regionalApp);
+        assertThrows(MsalServiceException.class, () -> AadInstanceDiscoveryProvider.getMetadataEntry(
+                new URL(regionalApp.authority()), true, regionalRequest, regionalApp.serviceBundle()));
+
+        ConfidentialClientApplication regionalHostApp = application(
+                "https://" + CUSTOM_REGIONAL_HOST + "/my_tenant/", httpClient);
+        assertThrows(MsalServiceException.class, () -> AadInstanceDiscoveryProvider.getMetadataEntry(
+                new URL(regionalHostApp.authority()), true, clientCredentialRequest(regionalHostApp),
+                regionalHostApp.serviceBundle()));
+
+        verify(httpClient, org.mockito.Mockito.times(2)).send(any(HttpRequest.class));
+    }
+
+    @Test
+    void validatedAuthorityWithRegion_regionalMetadataIsReused() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                .statusCode(HttpStatus.HTTP_OK)
+                .body("{\"tenant_discovery_endpoint\":\"" + CUSTOM_AUTHORITY + "v2.0/.well-known/openid-configuration\"," +
+                        "\"api-version\":\"1.1\",\"metadata\":[]}"));
+        ConfidentialClientApplication app = regionalApplication(CUSTOM_AUTHORITY, httpClient, true);
+        MsalRequest msalRequest = clientCredentialRequest(app);
+
+        try (MockedStatic<AadInstanceDiscoveryProvider> mocked = mockStatic(AadInstanceDiscoveryProvider.class,
+                CALLS_REAL_METHODS)) {
+            mocked.when(() -> AadInstanceDiscoveryProvider.discoverRegion(msalRequest,
+                    app.serviceBundle())).thenReturn(null);
+
+            InstanceDiscoveryMetadataEntry entry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                    new URL(app.authority()), true, msalRequest, app.serviceBundle());
+            assertEquals(CUSTOM_REGIONAL_HOST, entry.preferredNetwork());
+            assertEquals("login.contoso.com", entry.preferredCache());
+
+            //Lookups for the regional authority itself, as done after a token is acquired, use the same metadata
+            InstanceDiscoveryMetadataEntry regionalEntry = AadInstanceDiscoveryProvider.getMetadataEntry(
+                    new URL("https://" + CUSTOM_REGIONAL_HOST + "/my_tenant/"), true, msalRequest, app.serviceBundle());
+            assertEquals(entry, regionalEntry);
+        }
+
+        org.mockito.ArgumentCaptor<HttpRequest> captor = org.mockito.ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient, org.mockito.Mockito.atLeastOnce()).send(captor.capture());
+        assertEquals(1, captor.getAllValues().stream()
+                .filter(request -> request.url().toString().contains("discovery/instance")).count());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "login.microsoftonline.com, eastus.login.microsoft.com",
+            "login.contoso.com, eastus.login.contoso.com",
+            "eastus.login.contoso.com, eastus.login.contoso.com",
+            "login.eastus.contoso.com, eastus.login.eastus.contoso.com",
+            "eastuslogin.contoso.com, eastus.eastuslogin.contoso.com"})
+    void regionalizedHost_onlyLeadingRegionLabelIsTreatedAsRegional(String host, String expected) {
+        assertEquals(expected, AadInstanceDiscoveryProvider.getRegionalizedHost(host, "eastus"));
+    }
+
     private static final String CUSTOM_AUTHORITY = "https://login.contoso.com/my_tenant/";
+    private static final String CUSTOM_REGIONAL_HOST = "eastus.login.contoso.com";
+
+    private ConfidentialClientApplication regionalApplication(String authority, IHttpClient httpClient,
+                                                              boolean validateAuthority) throws Exception {
+        return ConfidentialClientApplication.builder("client_id", ClientCredentialFactory.createFromSecret("secret"))
+                .authority(authority)
+                .azureRegion("eastus")
+                .validateAuthority(validateAuthority)
+                .httpClient(httpClient)
+                .build();
+    }
+
+    private IHttpClient invalidInstanceClient() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        org.mockito.Mockito.when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse()
+                .statusCode(HttpStatus.HTTP_BAD_REQUEST)
+                .body("{\"error\":\"invalid_instance\",\"error_description\":\"Unknown or invalid instance.\"}"));
+        return httpClient;
+    }
 
     private ConfidentialClientApplication application(String authority, IHttpClient httpClient) throws Exception {
         return ConfidentialClientApplication.builder("client_id", ClientCredentialFactory.createFromSecret("secret"))

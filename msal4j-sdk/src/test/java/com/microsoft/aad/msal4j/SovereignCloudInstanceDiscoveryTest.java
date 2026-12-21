@@ -45,6 +45,7 @@ class SovereignCloudInstanceDiscoveryTest {
     @BeforeEach
     void setup() {
         AadInstanceDiscoveryProvider.cache.clear();
+        AadInstanceDiscoveryProvider.validatedHosts.clear();
     }
 
     @Test
