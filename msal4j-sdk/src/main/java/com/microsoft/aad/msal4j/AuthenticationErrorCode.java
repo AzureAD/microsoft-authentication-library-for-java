@@ -183,4 +183,11 @@ public class AuthenticationErrorCode {
      * IMDS endpoint. For more details, see https://aka.ms/msal4j-azure-regions
      */
     public static final String INVALID_REGION = "invalid_region";
+
+    /**
+     * Indicates that a confidential client request needed to authenticate with the token endpoint, but the application
+     * was built without a client credential. Applications which only set an appTokenProvider can only acquire tokens
+     * with ClientCredentialParameters.
+     */
+    public static final String MISSING_CLIENT_CREDENTIAL = "missing_client_credential";
 }
