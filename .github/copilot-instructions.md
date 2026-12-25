@@ -101,6 +101,7 @@ LabAuth certificate registration update.
 5. Returns `AuthenticationResult` with tokens and account info
 
 **Token Cache**: 
+- Certificate credentials use the same token request and cache paths for RSA and EC. `ClientCertificate` selects the named EC curve from the leaf certificate; `JwtHelper` signs a fresh assertion on each token POST.
 - In-memory cache with five entity types: `AccessTokenCacheEntity`, `RefreshTokenCacheEntity`, `IdTokenCacheEntity`, `AccountCacheEntity`, `AppMetadataCacheEntity`
 - Implements `ITokenCache` with serialization hooks via `ITokenCacheAccessAspect`
 - Thread-safe with read-write locks
