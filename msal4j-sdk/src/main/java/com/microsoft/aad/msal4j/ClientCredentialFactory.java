@@ -37,7 +37,9 @@ public class ClientCredentialFactory {
     /**
      * Static method to create a {@link ClientCertificate} instance from a password-protected certificate.
      *
-     * @param pkcs12Certificate InputStream containing PCKS12 formatted certificate
+     * The keystore provider must support the certificate and private-key encoding,
+     * including for ML-DSA credentials.
+     * @param pkcs12Certificate InputStream containing PKCS12 formatted certificate
      * @param password          certificate password
      * @return {@link ClientCertificate}
      * @throws CertificateException
@@ -57,8 +59,10 @@ public class ClientCredentialFactory {
      * Static method to create a {@link ClientCertificate} instance from a private key/public certificate pair.
      *
      * Automatically signs RS256 for RSA certificates or ES256/ES384/ES512 for named
-     * P-256/P-384/P-521 EC leaf certificates. EC keys must match the leaf.
-     * KeyUsage that permits only key agreement cannot sign assertions.
+     * P-256/P-384/P-521 EC leaf certificates, or ML-DSA-44/65/87 for matching
+     * ML-DSA leaf certificates on capable JCA providers. EC and ML-DSA keys must match the leaf.
+     * EC KeyUsage that permits only key agreement cannot sign assertions. ML-DSA KeyUsage,
+     * if present, must permit signing and must not permit encipherment or key agreement.
      *
      * @param key                  private key to sign the assertion (including non-exportable keys)
      * @param publicKeyCertificate x509 leaf certificate used for thumbprint and algorithm selection
@@ -73,7 +77,7 @@ public class ClientCredentialFactory {
     /**
      * Static method to create a {@link ClientCertificate} instance from a certificate chain.
      *
-     * Supports RSA and named P-256/P-384/P-521 EC leaf certificates as above.
+     * Supports RSA, named P-256/P-384/P-521 EC, and ML-DSA leaf certificates as above.
      *
      * @param key                       private key to sign the assertion.
      * @param publicKeyCertificateChain ordered with the user's certificate first followed by zero or more certificate authorities

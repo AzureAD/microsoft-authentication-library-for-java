@@ -37,6 +37,7 @@ final class ClientCertificate implements IClientCertificate {
     }
 
     private final EcProfile ecProfile;
+    private final MlDsaProfile mlDsaProfile;
 
     ClientCertificate
             (PrivateKey privateKey, List<X509Certificate> publicKeyCertificateChain) {
@@ -45,13 +46,66 @@ final class ClientCertificate implements IClientCertificate {
         }
 
         List<X509Certificate> snapshot = publicKeyCertificateChain == null ? null : new ArrayList<>(publicKeyCertificateChain);
-        this.ecProfile = resolveEcSignature(privateKey, snapshot);
-        this.publicKeyCertificateChain = ecProfile == null ? publicKeyCertificateChain : snapshot;
+        this.mlDsaProfile = resolveMlDsaSignature(privateKey, snapshot);
+        this.ecProfile = mlDsaProfile == null ? resolveEcSignature(privateKey, snapshot) : null;
+        this.publicKeyCertificateChain = ecProfile == null && mlDsaProfile == null ? publicKeyCertificateChain : snapshot;
         this.privateKey = privateKey;
     }
 
     EcProfile ecProfile() {
         return ecProfile;
+    }
+
+    MlDsaProfile mlDsaProfile() {
+        return mlDsaProfile;
+    }
+
+    private static MlDsaProfile resolveMlDsaSignature(PrivateKey key, List<X509Certificate> chain) {
+        X509Certificate leaf = chain == null || chain.isEmpty() ? null : chain.get(0);
+        PublicKey publicKey = leaf == null ? null : leaf.getPublicKey();
+        if (publicKey == null || isEcAlgorithm(publicKey.getAlgorithm()) ||
+                publicKey instanceof java.security.interfaces.RSAPublicKey || "RSA".equalsIgnoreCase(publicKey.getAlgorithm())) {
+            String name = key.getAlgorithm();
+            if (name != null && (name.regionMatches(true, 0, "ML-DSA", 0, 6) ||
+                    (name.startsWith("2.") && name.matches("2\\.16\\.840\\.1\\.101\\.3\\.4\\.3\\.(17|18|19)")))) {
+                throw new IllegalArgumentException("ML-DSA private key requires a matching leaf certificate");
+            }
+            return null;
+        }
+        MlDsaProfile profile;
+        try {
+            Der algorithm = subjectAlgorithm(leaf);
+            profile = MlDsaProfile.fromSubjectOid(algorithm.readBytes(0x06));
+            if (profile == null) return null;
+            if (!algorithm.empty()) throw new IllegalArgumentException("Invalid ML-DSA parameters");
+        } catch (CertificateEncodingException | IOException e) {
+            throw new IllegalArgumentException("Invalid certificate SubjectPublicKeyInfo encoding", e);
+        }
+        MlDsaProfile.validateUsage(leaf.getKeyUsage());
+        try {
+            verifyKeyMatch(profile.signer(key), profile.verifier(publicKey), profile.algorithm);
+            return profile;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalArgumentException("No configured JCA signature provider supports " + profile.algorithm, e);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalArgumentException("Cannot use certificate or private key with " + profile.algorithm, e);
+        }
+    }
+
+    private static Der subjectAlgorithm(X509Certificate leaf) throws IOException, CertificateEncodingException {
+        Der tbs = new Der(leaf.getEncoded()).read(0x30).read(0x30);
+        if (tbs.peek() == 0xa0) tbs.read(0xa0);
+        for (int i = 0; i < 5; i++) tbs.skip();
+        return tbs.read(0x30).read(0x30);
+    }
+
+    private static void verifyKeyMatch(Signature signer, Signature verifier, String family) throws SignatureException {
+        byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
+        signer.update(challenge);
+        verifier.update(challenge);
+        if (!verifier.verify(signer.sign())) {
+            throw new IllegalArgumentException(family + " private key does not match certificate");
+        }
     }
 
     private static EcProfile resolveEcSignature(PrivateKey key, List<X509Certificate> chain) {
@@ -81,17 +135,7 @@ final class ClientCertificate implements IClientCertificate {
         try {
             // Read the curve from the certificate's original SubjectPublicKeyInfo, not
             // from provider-reconstructed EC parameters or the issuer certificate.
-            Der cert = new Der(leaf.getEncoded());
-            Der outer = cert.read(0x30);
-            Der tbs = outer.read(0x30);
-            if (tbs.peek() == 0xa0) {
-                tbs.read(0xa0);
-            }
-            for (int i = 0; i < 5; i++) {
-                tbs.skip();
-            }
-            Der spki = tbs.read(0x30);
-            Der algorithm = spki.read(0x30);
+            Der algorithm = subjectAlgorithm(leaf);
             byte[] ecPublicKeyOid = {0x2a, (byte) 0x86, 0x48, (byte) 0xce, 0x3d, 0x02, 0x01};
             if (!Arrays.equals(ecPublicKeyOid, algorithm.readBytes(0x06))) {
                 throw new IllegalArgumentException("Not an EC SubjectPublicKeyInfo");
@@ -113,14 +157,9 @@ final class ClientCertificate implements IClientCertificate {
 
             Signature signer = Signature.getInstance(profile.jcaAlgorithm);
             signer.initSign(key);
-            byte[] challenge = "MSAL certificate key match".getBytes(StandardCharsets.US_ASCII);
-            signer.update(challenge);
             Signature verifier = Signature.getInstance(profile.jcaAlgorithm);
             verifier.initVerify(leaf.getPublicKey());
-            verifier.update(challenge);
-            if (!verifier.verify(signer.sign())) {
-                throw new IllegalArgumentException("EC private key does not match certificate");
-            }
+            verifyKeyMatch(signer, verifier, "EC");
             return profile;
         } catch (GeneralSecurityException | java.io.IOException e) {
             throw new IllegalArgumentException("Invalid EC certificate or private key", e);

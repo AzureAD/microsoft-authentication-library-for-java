@@ -213,6 +213,12 @@ class TestHelper {
 
     static void setPrivateKeyAndCert() {
         try {
+            if (Boolean.getBoolean("msal.unit.ephemeralCertificate")) {
+                KeyPair pair = KeyPairGenerator.getInstance("RSA").generateKeyPair();
+                x509Cert = com.microsoft.aad.msal4j.validation.MlDsaFixtures.certificate(pair, pair, "SHA256withRSA");
+                privateKey = pair.getPrivate();
+                return;
+            }
             String os = System.getProperty("os.name");
             KeyStore keystore;
             if (os.toLowerCase().contains("windows")) {

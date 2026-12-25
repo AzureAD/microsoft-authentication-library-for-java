@@ -179,10 +179,10 @@ class TokenRequestExecutor {
         } else if (credentialToUse instanceof ClientCertificate) {
             // For client certificate, generate a new assertion and add it to the request
             ClientCertificate certificate = (ClientCertificate) credentialToUse;
-            // EC assertions target the resolved POST endpoint, including per-grant tenant overrides.
+            // EC and ML-DSA assertions target the resolved POST endpoint, including per-grant tenant overrides.
             // Keep the existing audience policy for RSA credentials.
             String assertion = certificate.getAssertion(
-                certificate.ecProfile() == null ? authorityToUse : requestAuthority,
+                certificate.ecProfile() == null && certificate.mlDsaProfile() == null ? authorityToUse : requestAuthority,
                 application.clientId(),
                 application.sendX5c());
             addJWTBearerAssertionParams(queryParameters, assertion);

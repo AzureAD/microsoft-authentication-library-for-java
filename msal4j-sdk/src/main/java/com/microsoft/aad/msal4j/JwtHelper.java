@@ -28,7 +28,8 @@ final class JwtHelper {
             // Build header
             Map<String, Object> header = new HashMap<>();
             ClientCertificate.EcProfile ec = credential.ecProfile();
-            header.put("alg", ec == null ? "RS256" : ec.joseAlgorithm);
+            MlDsaProfile mlDsa = credential.mlDsaProfile();
+            header.put("alg", mlDsa != null ? mlDsa.algorithm : ec == null ? "RS256" : ec.joseAlgorithm);
             header.put("typ", "JWT");
 
             if (sendX5c) {
@@ -38,7 +39,7 @@ final class JwtHelper {
 
             //SHA-256 is preferred, however certain flows still require SHA-1 due to what is supported server-side. If SHA-256
             // is not supported or the IClientCredential.publicCertificateHash256() method is not implemented, the library will default to SHA-1.
-            if (ec != null) {
+            if (ec != null || mlDsa != null) {
                 header.put("x5t#S256", base64UrlEncode(credential.leafHash256()));
             } else {
                 String hash256 = credential.publicCertificateHash256();
@@ -68,12 +69,19 @@ final class JwtHelper {
             // Create signature
             String dataToSign = encodedHeader + "." + encodedPayload;
 
-            Signature sig = Signature.getInstance(ec == null ? "SHA256withRSA" : ec.jcaAlgorithm);
-            sig.initSign(credential.privateKey());
+            Signature sig;
+            if (mlDsa != null) {
+                sig = mlDsa.signer(credential.privateKey());
+            } else {
+                sig = Signature.getInstance(ec == null ? "SHA256withRSA" : ec.jcaAlgorithm);
+                sig.initSign(credential.privateKey());
+            }
             sig.update(dataToSign.getBytes(StandardCharsets.UTF_8));
             byte[] signatureBytes = sig.sign();
             if (ec != null) {
                 signatureBytes = ecdsaDerToJose(signatureBytes, ec.componentSize);
+            } else if (mlDsa != null && signatureBytes.length != mlDsa.signatureBytes) {
+                throw new java.security.SignatureException("Invalid " + mlDsa.algorithm + " signature length");
             }
 
             String encodedSignature = base64UrlEncode(signatureBytes);
