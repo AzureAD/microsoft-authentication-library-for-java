@@ -93,6 +93,11 @@ use the existing `PrivateKey` plus certificate/chain overload instead.
 Windows certificate-store access depends on the Java provider and key ACLs,
 not solely on Windows or .NET support.
 
+For **non-shipping validation only**, an optional [SymCrypt companion JAR](build/symcrypt-companion/README.md)
+can sign on Windows/Linux x86-64 without a configured ML-DSA JCA provider. It does not change
+the public credential API, install a provider, or add runtime dependencies to the regular SDK.
+See its format matrix, deployment instructions, and approval requirements before use.
+
 The secret-free `ML-DSA certificate credentials` PR check runs the ordinary
 Java 8 build and unit tests, then requires real signatures on Temurin 25.
 A separate Maven consumer outside the checkout checks the built JAR's digest

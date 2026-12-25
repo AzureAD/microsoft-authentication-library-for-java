@@ -5,6 +5,7 @@ package com.microsoft.aad.msal4j;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.BufferedInputStream;
 import java.security.*;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
@@ -83,7 +84,7 @@ final class ClientCertificate implements IClientCertificate {
         }
         MlDsaProfile.validateUsage(leaf.getKeyUsage());
         try {
-            verifyKeyMatch(profile.signer(key), profile.verifier(publicKey), profile.algorithm);
+            verifyKeyMatch(profile.signer(key), profile.verifier(leaf), profile.algorithm);
             return profile;
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalArgumentException("No configured JCA signature provider supports " + profile.algorithm, e);
@@ -297,14 +298,52 @@ final class ClientCertificate implements IClientCertificate {
         }
 
         final KeyStore keystore = KeyStore.getInstance("PKCS12");
-        keystore.load(pkcs12Certificate, password.toCharArray());
+        // Preserve the native loader's integrity, entry-count, alias and chain decisions.
+        // Replay only a bounded PFX after a specific missing ML-DSA KeyFactory failure.
+        BufferedInputStream replay = null;
+        if (pkcs12Certificate != null && MlDsaCompanion.installed()) {
+            replay = new BufferedInputStream(pkcs12Certificate);
+            replay.mark(16 * 1024 * 1024);
+        }
+        char[] protection = password.toCharArray();
+        try {
+            keystore.load(replay == null ? pkcs12Certificate : replay, protection);
+            return recover(keystore, replay, protection);
+        } finally {
+            Arrays.fill(protection, '\0');
+        }
+    }
 
+    private static ClientCertificate recover(KeyStore keystore, BufferedInputStream replay, char[] protection)
+            throws KeyStoreException, UnrecoverableKeyException, NoSuchAlgorithmException, IOException, CertificateException {
         String alias = getPrivateKeyAlias(keystore);
 
         ArrayList<X509Certificate> publicKeyCertificateChain = new ArrayList<>();
-        PrivateKey privateKey = (PrivateKey) keystore.getKey(alias, password.toCharArray());
-
         X509Certificate publicKeyCertificate = (X509Certificate) keystore.getCertificate(alias);
+        PrivateKey privateKey;
+        try {
+            privateKey = (PrivateKey) keystore.getKey(alias, protection);
+        } catch (UnrecoverableKeyException unavailable) {
+            if (replay == null || !(unavailable.getCause() instanceof NoSuchAlgorithmException)
+                    || publicKeyCertificate == null) throw unavailable;
+            Der algorithm = subjectAlgorithm(publicKeyCertificate);
+            MlDsaProfile profile = MlDsaProfile.fromSubjectOid(algorithm.readBytes(0x06));
+            if (profile == null || !algorithm.empty()) throw unavailable;
+            // SunPKCS12 also wraps unavailable PBE services; do not retry those failures.
+            if (!(publicKeyCertificate.getPublicKey().getAlgorithm() + " KeyFactory not available")
+                    .equals(unavailable.getCause().getMessage())) throw unavailable;
+            try {
+                replay.reset();
+                KeyStore parser = MlDsaCompanion.keyStore();
+                parser.load(replay, protection);
+                privateKey = (PrivateKey) parser.getKey(alias, protection);
+                if (privateKey == null) throw new UnrecoverableKeyException("ML-DSA private key missing");
+            } catch (GeneralSecurityException e) {
+                UnrecoverableKeyException failure = new UnrecoverableKeyException("Cannot load ML-DSA private key");
+                failure.initCause(e);
+                throw failure;
+            }
+        }
         Certificate[] chain = keystore.getCertificateChain(alias);
 
         if (chain != null && chain.length > 0) {
