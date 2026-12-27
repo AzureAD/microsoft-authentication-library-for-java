@@ -1,5 +1,6 @@
 Unreleased
 ==========
+- Fix user-assigned managed identity by resource ID sending mi_res_id instead of msi_res_id on the default IMDS path, which is used when no endpoint environment variables are set (#1098)
 - Expand explicit OIDC issuer acceptance to known Microsoft hosts and, only for known Microsoft authorities, single-label regional hosts; reject cross-host CIAM mappings for known Microsoft authorities before publishing discovery endpoints.
 - Treat one optional terminal DNS root dot as the same host for built-in OIDC authority eligibility, without rewriting discovery URLs or changing issuer normalization.
 
