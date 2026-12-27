@@ -31,6 +31,12 @@ public enum Prompt {
     ADMIN_CONSENT("admin_consent"),
 
     /**
+     * The user is shown the account creation (sign-up) experience instead of the sign-in one. This is supported
+     * by Microsoft Entra External ID.
+     */
+    CREATE("create"),
+
+    /**
      * User will not be shown an interactive prompt
      */
     NONE("none");
