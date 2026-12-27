@@ -54,6 +54,27 @@ class MsalServiceExceptionFactoryTest {
     }
 
     @Test
+    void emptyBody_keepsStatusCodeAndHeaders() {
+        MsalServiceException ex = MsalServiceExceptionFactory.fromHttpResponse(
+                response(HttpStatus.HTTP_TOO_MANY_REQUESTS, ""));
+
+        assertEquals(AuthenticationErrorCode.UNKNOWN, ex.errorCode());
+        assertEquals(HttpStatus.HTTP_TOO_MANY_REQUESTS, ex.statusCode());
+        assertEquals(Collections.singletonList("7"), ex.headers().get("Retry-After"));
+        assertTrue(ex.getMessage().contains("with no response body"), ex.getMessage());
+    }
+
+    @Test
+    void nullJsonBody_keepsStatusCodeAndHeaders() {
+        MsalServiceException ex = MsalServiceExceptionFactory.fromHttpResponse(
+                response(HttpStatus.HTTP_UNAVAILABLE, "null"));
+
+        assertEquals(AuthenticationErrorCode.UNKNOWN, ex.errorCode());
+        assertEquals(HttpStatus.HTTP_UNAVAILABLE, ex.statusCode());
+        assertEquals(Collections.singletonList("7"), ex.headers().get("Retry-After"));
+    }
+
+    @Test
     void jsonWithoutErrorFields_keepsStatusCodeAndHeaders() {
         MsalServiceException ex = MsalServiceExceptionFactory.fromHttpResponse(
                 response(HttpStatus.HTTP_INTERNAL_ERROR, "{\"message\":\"boom\"}"));
