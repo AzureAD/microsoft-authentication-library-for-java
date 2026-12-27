@@ -42,12 +42,30 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
         return parameters.getCacheDirectoryPath() + File.separator + parameters.getCacheFileName();
     }
 
+    private CrossProcessCacheFileLock createLock() {
+        return new CrossProcessCacheFileLock(getCacheLockFilePath(),
+                parameters.getLockRetryDelayMilliseconds(),
+                parameters.getLockRetryNumber());
+    }
+
     private void createCacheFileIfNotExist() throws IOException {
         Files.createDirectories(parameters.getCacheDirectoryPath());
 
         if(new File(getCacheFilePath()).createNewFile()){
             LOG.debug("MSAL cache file was created, path - " + getCacheFilePath());
         }
+    }
+
+    /**
+     * Uses the given accessor instead of the platform's secret storage, so the locking can be tested anywhere.
+     */
+    PersistenceTokenCacheAccessAspect(PersistenceSettings persistenceSettings, ICacheAccessor cacheAccessor) throws IOException {
+        this.parameters = persistenceSettings;
+        this.cacheAccessor = cacheAccessor;
+
+        createCacheFileIfNotExist();
+
+        lock = createLock();
     }
 
     public PersistenceTokenCacheAccessAspect(PersistenceSettings persistenceSettings) throws IOException {
@@ -57,9 +75,7 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
 
         String cacheFilePath = getCacheFilePath();
 
-        lock = new CrossProcessCacheFileLock(getCacheLockFilePath(),
-                persistenceSettings.getLockRetryDelayMilliseconds(),
-                persistenceSettings.getLockRetryNumber());
+        lock = createLock();
 
         if (Platform.isMac()) {
             cacheAccessor = new KeyChainAccessor(
@@ -145,7 +161,9 @@ public class PersistenceTokenCacheAccessAspect implements ITokenCacheAccessAspec
                 updateLastSeenCacheFileModifiedTimestamp();
             }
         } finally {
-            if(lock != null) {
+            // Only a write still holds the lock here. A read either never took it (the cache file had not
+            // changed) or already released it at the end of beforeCacheAccess.
+            if (lock != null && isWriteAccess(iTokenCacheAccessContext)) {
                 try {
                     lock.unlock();
                 } catch (IOException e) {
