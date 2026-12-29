@@ -39,8 +39,7 @@ class AuthorizationResponseHandlerTest {
                         : "error=access_denied&error_description=" + encode(payload);
                 Response response = post(body + state, options);
 
-                assertEquals(200, response.status);
-                assertEquals("text/html; charset=UTF-8", response.contentType);
+                assertHtmlHeaders(response, true);
                 assertTrue(response.body.contains(escaped), response.body);
                 assertFalse(response.body.contains("<script>"), response.body);
                 assertFalse(response.body.contains("<img"), response.body);
@@ -59,6 +58,13 @@ class AuthorizationResponseHandlerTest {
                 + "User&#39;s choice &quot;cancel&quot; &amp; retry &lt;later&gt; \u00e9"));
         assertEquals(description, response.result.errorDescription());
         assertEquals(AuthorizationResult.AuthorizationStatus.ProtocolError, response.result.status());
+    }
+
+    @Test
+    void readsRawUtf8RegardlessOfPlatformEncoding() throws Exception {
+        Response response = post("error=access_denied&error_description=caf\u00e9", null);
+        assertEquals("caf\u00e9", response.result.errorDescription());
+        assertTrue(response.body.contains("caf\u00e9"));
     }
 
     @Test
@@ -84,6 +90,7 @@ class AuthorizationResponseHandlerTest {
         Response response = post("error=" + encode("<script>unexpected()</script>"),
                 SystemBrowserOptions.builder().htmlMessageError(customHtml).build());
 
+        assertHtmlHeaders(response, false);
         assertEquals(customHtml, response.body);
     }
 
@@ -94,14 +101,13 @@ class AuthorizationResponseHandlerTest {
                 SystemBrowserOptions.builder().browserRedirectError(new URI(redirect))
                         .htmlMessageError("<b>Custom error</b>").build());
 
-        assertEquals(302, response.status);
-        assertEquals(redirect, response.location);
-        assertEquals("", response.body);
+        assertRedirect(response, redirect);
     }
 
     @Test
     void successfulAuthorizationPreservesCodeStateAndCustomHtml() throws Exception {
         Response defaultResponse = post("code=synthetic-code&state=synthetic-state", null);
+        assertHtmlHeaders(defaultResponse, true);
         assertTrue(defaultResponse.body.contains("Authentication complete."));
         assertEquals("synthetic-code", defaultResponse.result.code());
         assertEquals("synthetic-state", defaultResponse.result.state());
@@ -110,6 +116,7 @@ class AuthorizationResponseHandlerTest {
         String customHtml = "<html><body><b>Done</b></body></html>";
         Response customResponse = post("code=synthetic-code&state=synthetic-state",
                 SystemBrowserOptions.builder().htmlMessageSuccess(customHtml).build());
+        assertHtmlHeaders(customResponse, false);
         assertEquals(customHtml, customResponse.body);
     }
 
@@ -120,7 +127,22 @@ class AuthorizationResponseHandlerTest {
                 SystemBrowserOptions.builder().browserRedirectSuccess(new URI(redirect))
                         .htmlMessageSuccess("<b>Custom success</b>").build());
 
+        assertRedirect(response, redirect);
+    }
+
+    private static void assertHtmlHeaders(Response response, boolean defaultHtml) {
+        assertEquals(200, response.status);
+        assertEquals("text/html; charset=UTF-8", response.contentType);
+        assertEquals("nosniff", response.contentTypeOptions);
+        assertEquals("no-store", response.cacheControl);
+        assertEquals(defaultHtml ? "default-src 'none'; frame-ancestors 'none'" : null, response.csp);
+    }
+
+    private static void assertRedirect(Response response, String redirect) {
         assertEquals(302, response.status);
+        assertNull(response.contentTypeOptions);
+        assertNull(response.cacheControl);
+        assertNull(response.csp);
         assertEquals(redirect, response.location);
         assertEquals("", response.body);
     }
@@ -153,6 +175,9 @@ class AuthorizationResponseHandlerTest {
             Response response = new Response();
             response.status = connection.getResponseCode();
             response.contentType = connection.getHeaderField("Content-Type");
+            response.contentTypeOptions = connection.getHeaderField("X-Content-Type-Options");
+            response.cacheControl = connection.getHeaderField("Cache-Control");
+            response.csp = connection.getHeaderField("Content-Security-Policy");
             response.location = connection.getHeaderField("Location");
             try (InputStream input = connection.getInputStream()) {
                 response.body = IOUtils.toString(input, StandardCharsets.UTF_8);
@@ -171,6 +196,9 @@ class AuthorizationResponseHandlerTest {
     private static class Response {
         int status;
         String contentType;
+        String contentTypeOptions;
+        String cacheControl;
+        String csp;
         String location;
         String body;
         AuthorizationResult result;

@@ -130,6 +130,8 @@ MSAL4J supports multiple authentication flows, each with a public `*Parameters` 
   `error_description` only when inserting them into the default error page. Preserve the raw
   authorization result, developer-supplied HTML, and configured redirect behavior. State
   validation later in the interactive supplier does not protect the earlier HTML response.
+  Read callback bodies as UTF-8. Set `nosniff` and `no-store` on all HTML responses,
+  but apply the restrictive CSP only to MSAL's default success and error pages.
 
 **Device Code Flow**
 - **Public API**: `acquireToken(DeviceCodeFlowParameters)`
