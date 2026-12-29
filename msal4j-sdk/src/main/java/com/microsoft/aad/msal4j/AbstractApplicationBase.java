@@ -37,7 +37,6 @@ public abstract class AbstractApplicationBase implements IApplicationBase {
 
     //The following fields are set in only some applications and/or set internally by the library. To avoid excessive
     // type casting throughout the library they are defined here as package-private, but will not be part of this class's Builder
-    private boolean validateAuthority;
     private String clientId;
     private String authority;
     ServiceBundle serviceBundle;
@@ -78,7 +77,7 @@ public abstract class AbstractApplicationBase implements IApplicationBase {
             InstanceDiscoveryMetadataEntry instanceDiscoveryMetadata =
                     AadInstanceDiscoveryProvider.getMetadataEntry(
                             requestAuthority.canonicalAuthorityUrl(),
-                            validateAuthority,
+                            validateAuthority(),
                             msalRequest,
                             serviceBundle);
 
@@ -163,8 +162,9 @@ public abstract class AbstractApplicationBase implements IApplicationBase {
         return this.tenant;
     }
 
+    //Authority validation only applies to client applications, which override this
     boolean validateAuthority() {
-        return this.validateAuthority;
+        return false;
     }
 
     String clientId() {

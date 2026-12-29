@@ -108,10 +108,13 @@ LabAuth certificate registration update.
 **Service Bundle**: Internal `ServiceBundle` class provides shared services (HTTP client, telemetry, executor service) to all requests
 
 **Instance Discovery**: `AadInstanceDiscoveryProvider` keeps a static, process-wide metadata cache keyed by host.
-Only metadata from a successful discovery response (or developer-supplied `aadInstanceDiscoveryResponse`) counts as
-validated; fallback/default entries are tracked in `unvalidatedHosts` and trigger rediscovery when an app with
-authority validation enabled uses that host. If discovery fails for a host that is not a known Microsoft cloud and
-validation is enabled, MSAL throws `authority_validation_failed` instead of falling back.
+Only well-known Microsoft hosts, hosts confirmed by a successful discovery response (or developer-supplied
+`aadInstanceDiscoveryResponse`), and regional hosts derived from them are tracked in `validatedHosts`; an AAD app with
+authority validation enabled re-runs discovery before using cached metadata for any other host. Regional metadata is
+cached only after discovery for the original authority host completes. If discovery fails for a host that is not a
+known Microsoft cloud and validation is enabled, MSAL throws `authority_validation_failed` instead of falling back.
+Discovery responses that cannot be validated (only accepted when validation is disabled) are cached for the requested
+host alone and never replace metadata for validated hosts; a validated response always replaces the requested host's entry.
 
 ---
 
