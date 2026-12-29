@@ -6,6 +6,8 @@ package com.microsoft.aad.msal4j;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -97,6 +99,28 @@ class RegionalInstanceDiscoveryTest {
         assertEquals(0, count(requests, "oauth2/v2.0/token"));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {200, 404})
+    void invalidAuthorityWithAutodetectedRegion_noTokenRequestsAreSent(int imdsStatus) throws Exception {
+        List<HttpRequest> requests = new CopyOnWriteArrayList<>();
+        IHttpClient httpClient = httpClient(requests, 400, INVALID_INSTANCE_RESPONSE,
+                imdsStatus, "{\"location\":\"" + REGION + "\"}");
+
+        ConfidentialClientApplication cca = ConfidentialClientApplication
+                .builder("test-client-id", ClientCredentialFactory.createFromSecret("test-client-secret"))
+                .authority(AUTHORITY)
+                .autoDetectRegion(true)
+                .httpClient(httpClient)
+                .build();
+        for (int i = 0; i < 2; i++) {
+            assertInvalidInstance(cca);
+        }
+
+        assertInvalidInstance(application(REGIONAL_AUTHORITY, true, httpClient));
+
+        assertEquals(0, count(requests, "oauth2/v2.0/token"));
+    }
+
     private void assertInvalidInstance(ConfidentialClientApplication cca) {
         ExecutionException ex = assertThrows(ExecutionException.class, () ->
                 cca.acquireToken(clientCredentialParameters()).get());
@@ -123,6 +147,11 @@ class RegionalInstanceDiscoveryTest {
     }
 
     private IHttpClient httpClient(List<HttpRequest> requests, int discoveryStatus, String discoveryBody) throws Exception {
+        return httpClient(requests, discoveryStatus, discoveryBody, 404, "");
+    }
+
+    private IHttpClient httpClient(List<HttpRequest> requests, int discoveryStatus, String discoveryBody,
+                                   int imdsStatus, String imdsBody) throws Exception {
         IHttpClient httpClient = mock(IHttpClient.class);
 
         when(httpClient.send(any(HttpRequest.class))).thenAnswer(invocation -> {
@@ -131,7 +160,7 @@ class RegionalInstanceDiscoveryTest {
             String url = request.url().toString();
 
             if (url.contains("169.254.169.254")) {
-                return TestHelper.expectedResponse(404, "");
+                return TestHelper.expectedResponse(imdsStatus, imdsBody);
             }
             if (url.contains("discovery/instance")) {
                 return TestHelper.expectedResponse(discoveryStatus, discoveryBody);

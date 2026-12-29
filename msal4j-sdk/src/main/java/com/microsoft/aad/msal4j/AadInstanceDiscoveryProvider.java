@@ -161,13 +161,51 @@ class AadInstanceDiscoveryProvider {
         }
     }
 
-    static void cacheInstanceDiscoveryResponse(String host,
-                                               AadInstanceDiscoveryResponse aadInstanceDiscoveryResponse) {
+    private static void cacheInstanceDiscoveryResponse(String host,
+                                                       AadInstanceDiscoveryResponse aadInstanceDiscoveryResponse) {
 
+        boolean hostCached = false;
         if (aadInstanceDiscoveryResponse != null && aadInstanceDiscoveryResponse.metadata() != null) {
             for (InstanceDiscoveryMetadataEntry entry : aadInstanceDiscoveryResponse.metadata()) {
                 for (String alias : entry.aliases()) {
                     cache.put(alias, entry);
+                    hostCached |= alias.equalsIgnoreCase(host);
+                }
+            }
+        }
+
+        //Replace any metadata previously cached for the host, as it may not have come from a validated source
+        if (!hostCached) {
+            InstanceDiscoveryMetadataEntry knownEntry = KnownMetadataProvider.getMetadataEntry(host);
+            if (knownEntry != null) {
+                cache.put(host, knownEntry);
+                for (String alias : knownEntry.aliases()) {
+                    cache.putIfAbsent(alias, knownEntry);
+                }
+            } else {
+                cache.put(host, new InstanceDiscoveryMetadataEntry(host, host, Collections.singleton(host)));
+            }
+        }
+    }
+
+    /**
+     * Caches instance discovery metadata which could not be validated, and which is therefore only used by
+     * applications that do not validate authorities. Metadata is only cached for the requested host, and never
+     * replaces metadata for hosts which applications that validate authorities rely on.
+     */
+    private static void cacheUnvalidatedInstanceDiscoveryResponse(String host,
+                                                                  AadInstanceDiscoveryResponse aadInstanceDiscoveryResponse) {
+        if (aadInstanceDiscoveryResponse == null || aadInstanceDiscoveryResponse.metadata() == null
+                || isValidatedHost(host)) {
+            cacheInstanceDiscoveryMetadata(host);
+            return;
+        }
+
+        for (InstanceDiscoveryMetadataEntry entry : aadInstanceDiscoveryResponse.metadata()) {
+            for (String alias : entry.aliases()) {
+                if (alias.equalsIgnoreCase(host)) {
+                    cache.put(host, entry);
+                    return;
                 }
             }
         }
@@ -493,7 +531,7 @@ class AadInstanceDiscoveryProvider {
         if (aadInstanceDiscoveryResponse != null && !StringHelper.isBlank(aadInstanceDiscoveryResponse.tenantDiscoveryEndpoint())) {
             cacheValidatedInstanceDiscoveryResponse(host, aadInstanceDiscoveryResponse);
         } else {
-            cacheInstanceDiscoveryResponse(host, aadInstanceDiscoveryResponse);
+            cacheUnvalidatedInstanceDiscoveryResponse(host, aadInstanceDiscoveryResponse);
         }
     }
 

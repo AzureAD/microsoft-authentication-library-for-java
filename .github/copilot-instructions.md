@@ -113,6 +113,8 @@ Only well-known Microsoft hosts, hosts confirmed by a successful discovery respo
 authority validation enabled re-runs discovery before using cached metadata for any other host. Regional metadata is
 cached only after discovery for the original authority host completes. If discovery fails for a host that is not a
 known Microsoft cloud and validation is enabled, MSAL throws `authority_validation_failed` instead of falling back.
+Discovery responses that cannot be validated (only accepted when validation is disabled) are cached for the requested
+host alone and never replace metadata for validated hosts; a validated response always replaces the requested host's entry.
 
 ---
 
