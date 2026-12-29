@@ -89,7 +89,8 @@ class AuthorizationResponseHandler implements HttpHandler {
         if (systemBrowserOptions == null || systemBrowserOptions.htmlMessageError() == null) {
             String errorCode = result.error() != null ? result.error() : "unknown";
             String errorDescription = result.errorDescription() != null ? result.errorDescription() : "No description available";
-            response = java.text.MessageFormat.format(response, errorCode, errorDescription);
+            response = java.text.MessageFormat.format(response,
+                    escapeHtmlText(errorCode), escapeHtmlText(errorDescription));
             LOG.error("Error details: error {} error_description: {}", errorCode, errorDescription);
         }
 
@@ -98,6 +99,15 @@ class AuthorizationResponseHandler implements HttpHandler {
         } else {
             send302Response(httpExchange, systemBrowserOptions().browserRedirectError().toString());
         }
+    }
+
+    // Only for HTML text nodes, not JavaScript or URL contexts.
+    private static String escapeHtmlText(String value) {
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private void send302Response(HttpExchange httpExchange, String redirectUri) throws IOException {
