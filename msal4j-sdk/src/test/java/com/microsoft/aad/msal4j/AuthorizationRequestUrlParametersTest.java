@@ -19,6 +19,30 @@ import java.util.*;
 class AuthorizationRequestUrlParametersTest {
 
     @Test
+    void rejectsUnvalidatedAuthorizationEndpoint() throws Exception {
+        Authority authority = new OidcAuthority(new URL("https://idp.example/tenant/"));
+        authority.authorizationEndpoint = "https://idp.example/sign in page ";
+        AuthorizationRequestUrlParameters parameters = AuthorizationRequestUrlParameters
+                .builder("http://localhost", Collections.singleton("scope")).build();
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> parameters.createAuthorizationURL(authority, Collections.singletonMap("client_id", "test-client")));
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+    }
+
+    @Test
+    void preservesExistingAuthorizationEndpointQuery() throws Exception {
+        Authority authority = new OidcAuthority(new URL("https://idp.example/tenant/"));
+        authority.authorizationEndpoint = "https://other.example/authorize?existing=value%20with%20spaces";
+        AuthorizationRequestUrlParameters parameters = AuthorizationRequestUrlParameters
+                .builder("http://localhost", Collections.singleton("scope")).build();
+
+        URL url = parameters.createAuthorizationURL(authority, Collections.singletonMap("client_id", "test-client"));
+        assertEquals("https://other.example/authorize?existing=value%20with%20spaces&client_id=test-client",
+                url.toExternalForm());
+    }
+
+    @Test
     void testBuilder_onlyRequiredParameters() throws UnsupportedEncodingException {
         PublicClientApplication app = PublicClientApplication.builder("client_id").build();
 

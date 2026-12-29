@@ -30,6 +30,13 @@ public class OidcAuthority extends Authority {
     void setAuthorityProperties(OidcDiscoveryResponse instanceDiscoveryResponse) {
         validateIssuer(instanceDiscoveryResponse.issuer());
 
+        for (String endpoint : new String[]{instanceDiscoveryResponse.authorizationEndpoint(),
+                instanceDiscoveryResponse.tokenEndpoint(), instanceDiscoveryResponse.deviceCodeEndpoint()}) {
+            if (endpoint != null) {
+                ParameterValidationUtils.validateEndpointUri(endpoint);
+            }
+        }
+
         this.authorizationEndpoint = instanceDiscoveryResponse.authorizationEndpoint();
         this.tokenEndpoint = instanceDiscoveryResponse.tokenEndpoint();
         this.deviceCodeEndpoint = instanceDiscoveryResponse.deviceCodeEndpoint();

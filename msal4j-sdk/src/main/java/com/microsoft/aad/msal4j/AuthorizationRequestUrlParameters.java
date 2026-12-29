@@ -176,7 +176,9 @@ public class AuthorizationRequestUrlParameters {
                 authorizationCodeEndpoint = authority.authorizationEndpoint();
             }
 
-            String uriString = authorizationCodeEndpoint + "?" +
+            String separator = ParameterValidationUtils.validateEndpointUri(authorizationCodeEndpoint)
+                    .getRawQuery() == null ? "?" : "&";
+            String uriString = authorizationCodeEndpoint + separator +
                     StringHelper.serializeQueryParameters(requestParameters);
 
             authorizationRequestUrl = new URL(uriString);

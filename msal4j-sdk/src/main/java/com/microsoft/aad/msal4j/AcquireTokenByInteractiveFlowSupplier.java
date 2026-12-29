@@ -119,7 +119,7 @@ class AcquireTokenByInteractiveFlowSupplier extends AuthenticationResultSupplier
             return Arrays.asList("xdg-open", "gnome-open", "kfmclient", "microsoft-edge", "wslview");
     }
 
-    private static String getExecutablePath(String executable) {
+    static String getExecutablePath(String executable) {
         String pathEnvVar = System.getenv("PATH");
         if (pathEnvVar != null) {
             String[] paths = pathEnvVar.split(File
@@ -134,7 +134,8 @@ class AcquireTokenByInteractiveFlowSupplier extends AuthenticationResultSupplier
         return null;
     }
 
-    private void openDefaultSystemBrowser(URL url){
+    static void openDefaultSystemBrowser(URL url){
+        ParameterValidationUtils.validateEndpointUri(url.toExternalForm());
         if (OSHelper.isWindows()) { //windows
             openDefaultSystemBrowserInWindows(url);
         } else if (OSHelper.isMac()) { // mac os
@@ -161,10 +162,8 @@ class AcquireTokenByInteractiveFlowSupplier extends AuthenticationResultSupplier
     }
 
     private static void openDefaultSystemBrowserInMac(URL url){
-        Runtime runtime = Runtime.getRuntime();
         try {
-            // CodeQL [SM00680] False positive: this URL is validated earlier in the interactive flow
-            runtime.exec("open " + url);
+            new ProcessBuilder("open", url.toExternalForm()).start();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -179,12 +178,9 @@ class AcquireTokenByInteractiveFlowSupplier extends AuthenticationResultSupplier
         boolean opened = false;
         List<String> openTools = getOpenToolsLinux();
         for (String openTool : openTools) {
-            String openToolPath = getExecutablePath(openTool);
-            if (openToolPath != null) {
-                Runtime runtime = Runtime.getRuntime();
+            if (getExecutablePath(openTool) != null) {
                 try {
-                    // CodeQL [SM00680] False positive: this URL is validated earlier in the interactive flow
-                    runtime.exec(openTool + " " + url);
+                    new ProcessBuilder(openTool, url.toExternalForm()).start();
                 } catch (IOException e) {
                     throw new RuntimeException(e);
                 }

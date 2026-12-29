@@ -126,6 +126,8 @@ MSAL4J supports multiple authentication flows, each with a public `*Parameters` 
 - **Parameters**: `InteractiveRequestParameters` - Opens system browser for user authentication
 - **Internal**: `InteractiveRequest` → `AcquireTokenByInteractiveFlowSupplier`
 - **Key Classes**: `HttpListener`, `AuthorizationResponseHandler`, `SystemBrowserOptions`
+- **Browser launching**: Use `ParameterValidationUtils.validateEndpointUri` for OIDC endpoints.
+  Preserve cross-host HTTPS URLs and pass the complete URL to the browser as one argument.
 
 **Device Code Flow**
 - **Public API**: `acquireToken(DeviceCodeFlowParameters)`
