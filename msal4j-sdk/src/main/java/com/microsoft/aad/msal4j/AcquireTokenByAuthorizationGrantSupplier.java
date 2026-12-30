@@ -34,6 +34,12 @@ class AcquireTokenByAuthorizationGrantSupplier extends AuthenticationResultSuppl
             }
         }
 
+        // Resolve the authority before grant processing can start user realm discovery.
+        if (requestAuthority == null) {
+            requestAuthority = clientApplication.authenticationAuthority;
+        }
+        requestAuthority = getAuthorityWithPrefNetworkHost(requestAuthority.authority());
+
         if (authGrant instanceof OAuthAuthorizationGrant) {
             processPasswordGrant((OAuthAuthorizationGrant) authGrant);
         }
@@ -45,12 +51,6 @@ class AcquireTokenByAuthorizationGrantSupplier extends AuthenticationResultSuppl
                     new OAuthAuthorizationGrant(getAuthorizationGrantIntegrated(
                             integratedAuthGrant.getUserName()), integratedAuthGrant.getScopes(), integratedAuthGrant.getClaims());
         }
-
-        if (requestAuthority == null) {
-            requestAuthority = clientApplication.authenticationAuthority;
-        }
-
-        requestAuthority = getAuthorityWithPrefNetworkHost(requestAuthority.authority());
 
         try {
             return clientApplication.acquireTokenCommon(msalRequest, requestAuthority);
@@ -75,16 +75,13 @@ class AcquireTokenByAuthorizationGrantSupplier extends AuthenticationResultSuppl
             return;
         }
 
-        UserDiscoveryResponse userDiscoveryResponse = UserDiscoveryRequest.execute(
-                this.clientApplication.authenticationAuthority.getUserRealmEndpoint(authGrant.getParamValue(GrantConstants.USERNAME_PARAMETER)),
-                msalRequest.headers().getReadonlyHeaderMap(),
-                msalRequest.requestContext(),
-                this.clientApplication.serviceBundle());
+        String username = authGrant.getParamValue(GrantConstants.USERNAME_PARAMETER);
+        UserDiscoveryResponse userDiscoveryResponse = discoverUserRealm(username);
 
         if (userDiscoveryResponse.isAccountFederated()) {
             WSTrustResponse response = WSTrustRequest.execute(
-                    userDiscoveryResponse.federationMetadataUrl(),
-                    authGrant.getParamValue(GrantConstants.USERNAME_PARAMETER),
+                    userDiscoveryResponse.validatedMetadataUrl(clientApplication.authenticationAuthority.host()),
+                    username,
                     authGrant.getParamValue(GrantConstants.PASSWORD_PARAMETER),
                     userDiscoveryResponse.cloudAudienceUrn(),
                     msalRequest.requestContext(),
@@ -109,23 +106,23 @@ class AcquireTokenByAuthorizationGrantSupplier extends AuthenticationResultSuppl
         return params;
     }
 
-    private Map<String, String> getAuthorizationGrantIntegrated(String userName) throws Exception {
-        Map<String, String> params;
-
+    private UserDiscoveryResponse discoverUserRealm(String userName) throws Exception {
         String userRealmEndpoint = this.clientApplication.authenticationAuthority.
                 getUserRealmEndpoint(URLEncoder.encode(userName, StandardCharsets.UTF_8.name()));
 
-        // Get the realm information
-        UserDiscoveryResponse userRealmResponse = UserDiscoveryRequest.execute(
+        return UserDiscoveryRequest.execute(
                 userRealmEndpoint,
                 msalRequest.headers().getReadonlyHeaderMap(),
                 msalRequest.requestContext(),
                 this.clientApplication.serviceBundle());
+    }
 
-        if (userRealmResponse.isAccountFederated() &&
-                "WSTrust".equalsIgnoreCase(userRealmResponse.federationProtocol())) {
+    private Map<String, String> getAuthorizationGrantIntegrated(String userName) throws Exception {
+        Map<String, String> params;
+        UserDiscoveryResponse userRealmResponse = discoverUserRealm(userName);
 
-            String mexURL = userRealmResponse.federationMetadataUrl();
+        if (userRealmResponse.isAccountFederated()) {
+            String mexURL = userRealmResponse.validatedMetadataUrl(clientApplication.authenticationAuthority.host());
             String cloudAudienceUrn = userRealmResponse.cloudAudienceUrn();
 
             // Discover the policy for authentication using the Metadata Exchange Url.

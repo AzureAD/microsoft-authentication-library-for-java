@@ -530,7 +530,7 @@ class AadInstanceDiscoveryProvider {
         }
     }
 
-    private static boolean isKnownHost(String host) {
+    static boolean isKnownHost(String host) {
         return TRUSTED_HOSTS_SET.contains(host) || KnownMetadataProvider.isKnownEnvironment(host);
     }
 

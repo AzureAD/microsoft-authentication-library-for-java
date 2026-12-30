@@ -3,6 +3,8 @@
 
 package com.microsoft.aad.msal4j;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -16,6 +18,30 @@ class WSTrustRequest {
 
     private static final int MAX_EXPECTED_MESSAGE_SIZE = 1024;
     static final String DEFAULT_APPLIES_TO = "urn:federation:MicrosoftOnline";
+
+    static String httpsHost(String endpoint) {
+        if (!StringHelper.isBlank(endpoint)) {
+            try {
+                URI uri = new URI(endpoint);
+                if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                        && uri.getUserInfo() == null && uri.getFragment() == null) {
+                    return uri.getHost();
+                }
+            } catch (URISyntaxException ex) {
+                throw new MsalClientException("Malformed federation endpoint",
+                        AuthenticationErrorCode.USER_REALM_DISCOVERY_FAILED);
+            }
+        }
+        throw new MsalClientException("A valid HTTPS federation endpoint is required",
+                AuthenticationErrorCode.USER_REALM_DISCOVERY_FAILED);
+    }
+
+    static void validateEndpoint(String endpoint, String expectedHost) {
+        if (!httpsHost(endpoint).equalsIgnoreCase(expectedHost)) {
+            throw new MsalClientException("Unexpected federation endpoint host",
+                    AuthenticationErrorCode.USER_REALM_DISCOVERY_FAILED);
+        }
+    }
 
     static WSTrustResponse execute(String username,
                                    String password,
@@ -71,6 +97,7 @@ class WSTrustRequest {
                     AuthenticationErrorCode.WSTRUST_ENDPOINT_NOT_FOUND_IN_METADATA_DOCUMENT);
         }
 
+        validateEndpoint(policy.getUrl(), httpsHost(url));
         return execute(username, password, cloudAudienceUrn, policy, requestContext, serviceBundle);
     }
 
@@ -90,6 +117,7 @@ class WSTrustRequest {
                     AuthenticationErrorCode.WSTRUST_ENDPOINT_NOT_FOUND_IN_METADATA_DOCUMENT);
         }
 
+        validateEndpoint(policy.getUrl(), httpsHost(mexURL));
         return execute(null, null, cloudAudienceUrn, policy, requestContext, serviceBundle);
     }
 
