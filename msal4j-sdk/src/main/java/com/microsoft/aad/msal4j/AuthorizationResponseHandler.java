@@ -85,6 +85,11 @@ class AuthorizationResponseHandler implements HttpHandler {
     }
 
     private void sendErrorResponse(HttpExchange httpExchange, AuthorizationResult result) throws IOException {
+        if (systemBrowserOptions != null && systemBrowserOptions.browserRedirectError() != null) {
+            send302Response(httpExchange, systemBrowserOptions.browserRedirectError().toString());
+            return;
+        }
+
         String response = systemBrowserOptions == null ? null : systemBrowserOptions.htmlMessageError();
         boolean isDefaultHtml = response == null;
 
@@ -97,11 +102,7 @@ class AuthorizationResponseHandler implements HttpHandler {
             LOG.error("Error details: error {} error_description: {}", errorCode, errorDescription);
         }
 
-        if (systemBrowserOptions == null || systemBrowserOptions.browserRedirectError() == null) {
-            send200Response(httpExchange, response, isDefaultHtml);
-        } else {
-            send302Response(httpExchange, systemBrowserOptions().browserRedirectError().toString());
-        }
+        send200Response(httpExchange, response, isDefaultHtml);
     }
 
     // Only for HTML text nodes, not JavaScript or URL contexts.

@@ -95,6 +95,16 @@ class AuthorizationResponseHandlerTest {
     }
 
     @Test
+    void errorRedirectWithoutCustomHtmlPreservesResult() throws Exception {
+        URI redirect = new URI("http://localhost/error");
+        Response response = post("error=access_denied",
+                SystemBrowserOptions.builder().browserRedirectError(redirect).build());
+
+        assertRedirect(response, redirect.toString());
+        assertEquals("access_denied", response.result.error());
+    }
+
+    @Test
     void errorRedirectTakesPrecedenceOverHtml() throws Exception {
         String redirect = "http://localhost/error";
         Response response = post("error=" + encode("<script>unexpected()</script>"),
