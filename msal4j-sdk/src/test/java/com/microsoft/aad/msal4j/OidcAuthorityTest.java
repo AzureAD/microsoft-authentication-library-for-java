@@ -479,6 +479,11 @@ class OidcAuthorityTest {
         MsalClientException exception = assertThrows(MsalClientException.class,
                 () -> authority.setAuthorityProperties(mockDiscoveryResponse));
         assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        String discoveryField = field.equals("device") ? "device_authorization_endpoint" : field + "_endpoint";
+        assertTrue(exception.getMessage().contains("Invalid " + discoveryField + " from OIDC discovery."));
+        if (!endpoint.isEmpty()) {
+            assertFalse(exception.getMessage().contains(endpoint));
+        }
         assertNull(authority.authorizationEndpoint());
         assertNull(authority.tokenEndpoint());
         assertNull(authority.deviceCodeEndpoint());
@@ -510,6 +515,26 @@ class OidcAuthorityTest {
                 () -> PublicClientApplication.builder("client-id").httpClient(httpClient)
                         .oidcAuthority("https://idp.example/tenant/").build());
         assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        assertTrue(exception.getMessage().contains("authorization_endpoint"));
+        assertFalse(exception.getMessage().contains("https://idp.example/sign in page "));
+    }
+
+    @Test
+    void confidentialClientReportsEmptyDeviceAuthorizationEndpoint() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse().statusCode(HttpStatus.HTTP_OK)
+                .body("{\"issuer\":\"https://idp.example/tenant/\","
+                        + "\"authorization_endpoint\":\"https://idp.example/authorize\","
+                        + "\"token_endpoint\":\"https://idp.example/token\","
+                        + "\"device_authorization_endpoint\":\"\"}"));
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> ConfidentialClientApplication.builder("client-id",
+                        ClientCredentialFactory.createFromSecret("test-secret")).httpClient(httpClient)
+                        .oidcAuthority("https://idp.example/tenant/").build());
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        assertTrue(exception.getMessage().contains("device_authorization_endpoint"));
+        assertFalse(exception.getMessage().contains("https://"));
     }
 
     private static HttpResponse discoveryResponse(String issuer) {

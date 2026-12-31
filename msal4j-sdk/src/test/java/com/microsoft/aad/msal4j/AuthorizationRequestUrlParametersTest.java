@@ -5,6 +5,8 @@ package com.microsoft.aad.msal4j;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -40,6 +42,32 @@ class AuthorizationRequestUrlParametersTest {
         URL url = parameters.createAuthorizationURL(authority, Collections.singletonMap("client_id", "test-client"));
         assertEquals("https://other.example/authorize?existing=value%20with%20spaces&client_id=test-client",
                 url.toExternalForm());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prompt=login", "pr%6Fmpt=login", "prompt", "prompt=select_account"})
+    void rejectsAuthorizationEndpointQueryConflictingWithRequest(String query) throws Exception {
+        Authority authority = new OidcAuthority(new URL("https://idp.example/tenant/"));
+        authority.authorizationEndpoint = "https://other.example/authorize?existing=value&" + query;
+        AuthorizationRequestUrlParameters parameters = AuthorizationRequestUrlParameters
+                .builder("http://localhost", Collections.singleton("scope"))
+                .prompt(Prompt.SELECT_ACCOUNT).build();
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> parameters.createAuthorizationURL(authority, parameters.requestParameters));
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        assertEquals("select_account", parameters.requestParameters.get("prompt"));
+    }
+
+    @Test
+    void preservesEndpointPromptWhenRequestDoesNotSpecifyPrompt() throws Exception {
+        Authority authority = new OidcAuthority(new URL("https://idp.example/tenant/"));
+        authority.authorizationEndpoint = "https://other.example/authorize?prompt=login";
+        AuthorizationRequestUrlParameters parameters = AuthorizationRequestUrlParameters
+                .builder("http://localhost", Collections.singleton("scope")).build();
+
+        URL url = parameters.createAuthorizationURL(authority, Collections.singletonMap("client_id", "test-client"));
+        assertEquals("https://other.example/authorize?prompt=login&client_id=test-client", url.toExternalForm());
     }
 
     @Test
