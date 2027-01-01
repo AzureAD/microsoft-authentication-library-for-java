@@ -78,6 +78,7 @@ class UsernamePasswordIT {
     }
 
     @Test
+    @Disabled("Temporarily disabled pending migration away from the msidlabb2c test tenant.")
     void acquireTokenWithUsernamePassword_B2C_CustomAuthority() throws Exception {
         AppConfig app = LabResponseHelper.getAppConfig(APP_B2C);
         UserConfig user = LabResponseHelper.getUserConfig(USER_B2C);
@@ -108,6 +109,7 @@ class UsernamePasswordIT {
     }
 
     @Test
+    @Disabled("Temporarily disabled pending migration away from the msidlabb2c test tenant.")
     void acquireTokenWithUsernamePassword_B2C_LoginMicrosoftOnline() throws Exception {
         AppConfig app = LabResponseHelper.getAppConfig(APP_B2C);
         UserConfig user = LabResponseHelper.getUserConfig(USER_B2C);

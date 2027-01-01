@@ -85,6 +85,8 @@ must be authorized to use that connection. The certificate is imported into
 do not replace this with a manually uploaded or version-pinned PFX.
 CIAM integration tests are temporarily disabled pending the CIAM application's
 LabAuth certificate registration update.
+B2C integration tests using msidlabb2c are temporarily disabled pending migration
+to a replacement test tenant.
 
 **Builder Pattern**: All application types use fluent builders (e.g., `PublicClientApplication.builder(clientId).authority(...).build()`)
 

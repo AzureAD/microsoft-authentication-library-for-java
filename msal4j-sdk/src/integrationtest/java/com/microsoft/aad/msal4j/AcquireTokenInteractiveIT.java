@@ -7,6 +7,7 @@ import com.microsoft.aad.msal4j.labapi.*;
 import static com.microsoft.aad.msal4j.labapi.KeyVaultSecrets.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.slf4j.Logger;
@@ -63,6 +64,7 @@ class AcquireTokenInteractiveIT extends SeleniumTest {
     }
 
     @Test
+    @Disabled("Temporarily disabled pending migration away from the msidlabb2c test tenant.")
     void acquireTokenWithAuthorizationCode_B2C_Local() {
         AppConfig app = LabResponseHelper.getAppConfig(APP_B2C);
         UserConfig user = LabResponseHelper.getUserConfig(USER_B2C);
@@ -71,6 +73,7 @@ class AcquireTokenInteractiveIT extends SeleniumTest {
     }
 
     @Test
+    @Disabled("Temporarily disabled pending migration away from the msidlabb2c test tenant.")
     void acquireTokenWithAuthorizationCode_B2C_LegacyFormat() {
         AppConfig app = LabResponseHelper.getAppConfig(APP_B2C);
         UserConfig user = LabResponseHelper.getUserConfig(USER_B2C);
