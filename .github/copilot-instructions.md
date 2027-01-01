@@ -128,6 +128,9 @@ MSAL4J supports multiple authentication flows, each with a public `*Parameters` 
 - **Parameters**: `InteractiveRequestParameters` - Opens system browser for user authentication
 - **Internal**: `InteractiveRequest` → `AcquireTokenByInteractiveFlowSupplier`
 - **Key Classes**: `HttpListener`, `AuthorizationResponseHandler`, `SystemBrowserOptions`
+- **Loopback HTML**: Escape authorization error fields only in MSAL's default error page;
+  preserve raw authorization results and custom HTML. Handle redirects before rendering HTML.
+  Apply restrictive CSP only to default pages. Decode callback bodies as UTF-8 regardless of JVM defaults.
 
 **Device Code Flow**
 - **Public API**: `acquireToken(DeviceCodeFlowParameters)`

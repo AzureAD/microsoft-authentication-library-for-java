@@ -46,7 +46,7 @@ class AuthorizationResponseHandler implements HttpHandler {
                 return;
             }
             String responseBody = new BufferedReader(new InputStreamReader(
-                    httpExchange.getRequestBody())).lines().collect(Collectors.joining("\n"));
+                    httpExchange.getRequestBody(), StandardCharsets.UTF_8)).lines().collect(Collectors.joining("\n"));
 
             AuthorizationResult result = AuthorizationResult.fromResponseBody(responseBody);
             sendResponse(httpExchange, result);
@@ -65,7 +65,7 @@ class AuthorizationResponseHandler implements HttpHandler {
 
         switch (result.status()) {
             case Success:
-                sendSuccessResponse(httpExchange, getSuccessfulResponseMessage());
+                sendSuccessResponse(httpExchange);
                 break;
             case ProtocolError:
             case UnknownError:
@@ -74,30 +74,44 @@ class AuthorizationResponseHandler implements HttpHandler {
         }
     }
 
-    private void sendSuccessResponse(HttpExchange httpExchange, String response) throws IOException {
+    private void sendSuccessResponse(HttpExchange httpExchange) throws IOException {
         if (systemBrowserOptions == null || systemBrowserOptions.browserRedirectSuccess() == null) {
-            send200Response(httpExchange, response);
+            String customHtml = systemBrowserOptions == null ? null : systemBrowserOptions.htmlMessageSuccess();
+            boolean isDefaultHtml = customHtml == null;
+            send200Response(httpExchange, isDefaultHtml ? DEFAULT_SUCCESS_MESSAGE : customHtml, isDefaultHtml);
         } else {
             send302Response(httpExchange, systemBrowserOptions().browserRedirectSuccess().toString());
         }
     }
 
     private void sendErrorResponse(HttpExchange httpExchange, AuthorizationResult result) throws IOException {
-        String response = getErrorResponseMessage();
+        if (systemBrowserOptions != null && systemBrowserOptions.browserRedirectError() != null) {
+            send302Response(httpExchange, systemBrowserOptions.browserRedirectError().toString());
+            return;
+        }
+
+        String response = systemBrowserOptions == null ? null : systemBrowserOptions.htmlMessageError();
+        boolean isDefaultHtml = response == null;
 
         // Format the message with actual error details if using default message
-        if (systemBrowserOptions == null || systemBrowserOptions.htmlMessageError() == null) {
+        if (isDefaultHtml) {
             String errorCode = result.error() != null ? result.error() : "unknown";
             String errorDescription = result.errorDescription() != null ? result.errorDescription() : "No description available";
-            response = java.text.MessageFormat.format(response, errorCode, errorDescription);
+            response = java.text.MessageFormat.format(DEFAULT_FAILURE_MESSAGE,
+                    escapeHtmlText(errorCode), escapeHtmlText(errorDescription));
             LOG.error("Error details: error {} error_description: {}", errorCode, errorDescription);
         }
 
-        if (systemBrowserOptions == null || systemBrowserOptions.browserRedirectError() == null) {
-            send200Response(httpExchange, response);
-        } else {
-            send302Response(httpExchange, systemBrowserOptions().browserRedirectError().toString());
-        }
+        send200Response(httpExchange, response, isDefaultHtml);
+    }
+
+    // Only for HTML text nodes, not JavaScript or URL contexts.
+    private static String escapeHtmlText(String value) {
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private void send302Response(HttpExchange httpExchange, String redirectUri) throws IOException {
@@ -106,27 +120,19 @@ class AuthorizationResponseHandler implements HttpHandler {
         httpExchange.sendResponseHeaders(HttpStatus.HTTP_FOUND, 0);
     }
 
-    private void send200Response(HttpExchange httpExchange, String response) throws IOException {
+    private void send200Response(HttpExchange httpExchange, String response, boolean isDefaultHtml) throws IOException {
         byte[] responseBytes = response.getBytes(StandardCharsets.UTF_8);
-        httpExchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8");
+        Headers headers = httpExchange.getResponseHeaders();
+        headers.set("Content-Type", "text/html; charset=UTF-8");
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("Cache-Control", "no-store");
+        if (isDefaultHtml) {
+            headers.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+        }
         httpExchange.sendResponseHeaders(HttpStatus.HTTP_OK, responseBytes.length);
         OutputStream os = httpExchange.getResponseBody();
         os.write(responseBytes);
         os.close();
-    }
-
-    private String getSuccessfulResponseMessage() {
-        if (systemBrowserOptions == null || systemBrowserOptions.htmlMessageSuccess() == null) {
-            return DEFAULT_SUCCESS_MESSAGE;
-        }
-        return systemBrowserOptions().htmlMessageSuccess();
-    }
-
-    private String getErrorResponseMessage() {
-        if (systemBrowserOptions == null || systemBrowserOptions.htmlMessageError() == null) {
-            return DEFAULT_FAILURE_MESSAGE;
-        }
-        return systemBrowserOptions().htmlMessageError();
     }
 
     BlockingQueue<AuthorizationResult> authorizationResultQueue() {
