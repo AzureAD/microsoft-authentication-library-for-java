@@ -3,19 +3,25 @@
 
 package com.microsoft.aad.msal4j;
 
+import java.net.URI;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -217,5 +223,80 @@ class ClientCredentialTest {
         // Verify assertions are different from each other
         assertNotEquals(assertion1, assertion2, "First and second assertions should be different");
         assertNotEquals(assertion2, assertion3, "Second and third assertions should be different");
+    }
+
+    @Test
+    void appTokenProvider_WithoutClientCredential() throws Exception {
+        DefaultHttpClient httpClientMock = mock(DefaultHttpClient.class);
+        AtomicInteger providerCalls = new AtomicInteger();
+        ConfidentialClientApplication cca = createAppWithoutCredential(httpClientMock, providerCalls);
+        ClientCredentialParameters parameters = ClientCredentialParameters.builder(Collections.singleton("scope")).build();
+
+        IAuthenticationResult result = cca.acquireToken(parameters).get();
+        IAuthenticationResult cachedResult = cca.acquireToken(parameters).get();
+
+        assertEquals("providerToken", result.accessToken());
+        assertEquals("providerToken", cachedResult.accessToken());
+        assertEquals(TokenSource.CACHE, cachedResult.metadata().tokenSource());
+        assertEquals(1, providerCalls.get());
+        verify(httpClientMock, never()).send(any());
+    }
+
+    @Test
+    void builder_RequiresClientCredentialOrAppTokenProvider() {
+        IllegalArgumentException missingProvider = assertThrows(IllegalArgumentException.class, () ->
+                ConfidentialClientApplication.builder("clientId").build());
+        assertTrue(missingProvider.getMessage().contains("appTokenProvider must be set"));
+
+        IllegalArgumentException nullCredential = assertThrows(IllegalArgumentException.class, () ->
+                ConfidentialClientApplication.builder("clientId", null));
+        assertTrue(nullCredential.getMessage().contains("clientCredential is null"));
+    }
+
+    @Test
+    void otherFlows_WithoutClientCredential_Throw() throws Exception {
+        DefaultHttpClient httpClientMock = mock(DefaultHttpClient.class);
+        AtomicInteger providerCalls = new AtomicInteger();
+        ConfidentialClientApplication cca = createAppWithoutCredential(httpClientMock, providerCalls);
+        Set<String> scopes = Collections.singleton("scope");
+
+        assertMissingClientCredential(cca.acquireToken(
+                OnBehalfOfParameters.builder(scopes, new UserAssertion("userAssertion")).build()));
+        assertMissingClientCredential(cca.acquireToken(
+                AuthorizationCodeParameters.builder("code", URI.create("https://localhost")).scopes(scopes).build()));
+        assertMissingClientCredential(cca.acquireToken(
+                RefreshTokenParameters.builder(scopes, "refreshToken").build()));
+        assertMissingClientCredential(cca.acquireToken(
+                UserFederatedIdentityCredentialParameters.builder(scopes, "user@contoso.com", "assertion").build()));
+
+        assertEquals(0, providerCalls.get());
+        verify(httpClientMock, never()).send(any());
+    }
+
+    private ConfidentialClientApplication createAppWithoutCredential(IHttpClient httpClient, AtomicInteger providerCalls)
+            throws Exception {
+        return ConfidentialClientApplication.builder("clientId")
+                .authority("https://login.microsoftonline.com/tenant")
+                .instanceDiscovery(false)
+                .validateAuthority(false)
+                .httpClient(httpClient)
+                .appTokenProvider(parameters -> {
+                    providerCalls.incrementAndGet();
+                    // Despite their names, MSAL handles both of these values as absolute times in epoch seconds
+                    long currentTimeInSeconds = System.currentTimeMillis() / 1000;
+                    TokenProviderResult tokenProviderResult = new TokenProviderResult();
+                    tokenProviderResult.setAccessToken("providerToken");
+                    tokenProviderResult.setTenantId("tenant");
+                    tokenProviderResult.setExpiresInSeconds(currentTimeInSeconds + 3600);
+                    tokenProviderResult.setRefreshInSeconds(currentTimeInSeconds + 1800);
+                    return CompletableFuture.completedFuture(tokenProviderResult);
+                })
+                .build();
+    }
+
+    private void assertMissingClientCredential(CompletableFuture<IAuthenticationResult> future) {
+        ExecutionException ex = assertThrows(ExecutionException.class, future::get);
+        MsalClientException cause = assertInstanceOf(MsalClientException.class, ex.getCause());
+        assertEquals(AuthenticationErrorCode.MISSING_CLIENT_CREDENTIAL, cause.errorCode());
     }
 }

@@ -106,6 +106,23 @@ public class ConfidentialClientApplication extends AbstractClientApplicationBase
         return new Builder(clientId, clientCredential);
     }
 
+    /**
+     * Creates instance of Builder of ConfidentialClientApplication for an application which gets its tokens from
+     * an {@link Builder#appTokenProvider(Function)} callback, and therefore has no client credential.
+     * <p>
+     * {@link Builder#appTokenProvider(Function)} must be set before calling {@link Builder#build()}. The callback is
+     * only used by {@link #acquireToken(ClientCredentialParameters)}. Any other request which needs to call the token
+     * endpoint will fail with a {@link MsalClientException}, because there is no credential to authenticate with.
+     *
+     * @param clientId Client ID (Application ID) of the application as registered
+     *                 in the application registration portal (portal.azure.com)
+     * @return instance of Builder of ConfidentialClientApplication
+     */
+    public static Builder builder(String clientId) {
+
+        return new Builder(clientId);
+    }
+
     public boolean sendX5c() {
         return this.sendX5c;
     }
@@ -124,6 +141,10 @@ public class ConfidentialClientApplication extends AbstractClientApplicationBase
             validateNotNull("clientCredential", clientCredential);
 
             this.clientCredential = clientCredential;
+        }
+
+        private Builder(String clientId) {
+            super(clientId);
         }
 
         /**
@@ -159,6 +180,10 @@ public class ConfidentialClientApplication extends AbstractClientApplicationBase
 
         @Override
         public ConfidentialClientApplication build() {
+            if (clientCredential == null && appTokenProvider == null) {
+                throw new IllegalArgumentException(
+                        "appTokenProvider must be set when no clientCredential is provided");
+            }
 
             return new ConfidentialClientApplication(this);
         }

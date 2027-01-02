@@ -143,9 +143,12 @@ class TokenRequestExecutor {
             }
         }
 
-        // Quick return if no credential is provided
+        // Applications built with only an appTokenProvider have no credential to authenticate this request with
         if (credentialToUse == null) {
-            return;
+            throw new MsalClientException(
+                    "This request requires a client credential, but the application was built without one. " +
+                            "Use ConfidentialClientApplication.builder(clientId, clientCredential) for this flow.",
+                    AuthenticationErrorCode.MISSING_CLIENT_CREDENTIAL);
         }
 
         if (credentialToUse instanceof ClientSecret) {
