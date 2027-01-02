@@ -30,10 +30,25 @@ public class OidcAuthority extends Authority {
     void setAuthorityProperties(OidcDiscoveryResponse instanceDiscoveryResponse) {
         validateIssuer(instanceDiscoveryResponse.issuer());
 
+        validateDiscoveryEndpoint("authorization_endpoint", instanceDiscoveryResponse.authorizationEndpoint());
+        validateDiscoveryEndpoint("token_endpoint", instanceDiscoveryResponse.tokenEndpoint());
+        validateDiscoveryEndpoint("device_authorization_endpoint", instanceDiscoveryResponse.deviceCodeEndpoint());
+
         this.authorizationEndpoint = instanceDiscoveryResponse.authorizationEndpoint();
         this.tokenEndpoint = instanceDiscoveryResponse.tokenEndpoint();
         this.deviceCodeEndpoint = instanceDiscoveryResponse.deviceCodeEndpoint();
         this.selfSignedJwtAudience = this.tokenEndpoint;
+    }
+
+    private void validateDiscoveryEndpoint(String field, String endpoint) {
+        if (endpoint != null) {
+            try {
+                ParameterValidationUtils.validateEndpointUri(endpoint);
+            } catch (MsalClientException ex) {
+                throw new MsalClientException("Invalid " + field + " from OIDC discovery. " + ex.getMessage(),
+                        ex.errorCode());
+            }
+        }
     }
 
     private void validateIssuer(String issuerFromOidcDiscovery) {

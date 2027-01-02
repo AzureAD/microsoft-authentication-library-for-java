@@ -445,6 +445,98 @@ class OidcAuthorityTest {
         verify(mockDiscoveryResponse, never()).deviceCodeEndpoint();
     }
 
+    static Stream<Arguments> invalidEndpointCases() {
+        return Stream.of("authorization", "token", "device").flatMap(field -> Stream.of(
+                "", "/authorize", "//idp.example/authorize", "https:authorize",
+                "http://idp.example/authorize", "file:///tmp/application",
+                "https:///authorize", "https://user@idp.example/authorize",
+                "https://idp.example:99999/authorize", "https://idp.example/%ZZ",
+                "https://idp.example/authorize#fragment",
+                "https://idp.example/sign in page ",
+                "https://idp.example/sign\tin\tpage",
+                "https://idp.example/sign\nin\npage",
+                "https://idp.example/sign\rin",
+                "https://idp.example/sign\fin",
+                "https://idp.example/sign\u0000in",
+                "https://idp.example/sign\u00a0in",
+                "https://idp.example/sign\u2003in")
+                .map(endpoint -> Arguments.of(field, endpoint)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidEndpointCases")
+    void rejectsInvalidDiscoveryEndpointsBeforeAssigningProperties(String field, String endpoint) throws Exception {
+        OidcAuthority authority = new OidcAuthority(new URL("https://login.example.com/tenant1/"));
+        when(mockDiscoveryResponse.issuer()).thenReturn("https://login.example.com/tenant1/");
+        if (field.equals("authorization")) {
+            when(mockDiscoveryResponse.authorizationEndpoint()).thenReturn(endpoint);
+        } else if (field.equals("token")) {
+            when(mockDiscoveryResponse.tokenEndpoint()).thenReturn(endpoint);
+        } else {
+            when(mockDiscoveryResponse.deviceCodeEndpoint()).thenReturn(endpoint);
+        }
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> authority.setAuthorityProperties(mockDiscoveryResponse));
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        String discoveryField = field.equals("device") ? "device_authorization_endpoint" : field + "_endpoint";
+        assertTrue(exception.getMessage().contains("Invalid " + discoveryField + " from OIDC discovery."));
+        if (!endpoint.isEmpty()) {
+            assertFalse(exception.getMessage().contains(endpoint));
+        }
+        assertNull(authority.authorizationEndpoint());
+        assertNull(authority.tokenEndpoint());
+        assertNull(authority.deviceCodeEndpoint());
+        assertNull(authority.selfSignedJwtAudience());
+    }
+
+    @Test
+    void preservesCrossHostEndpointsQueriesAndAbsentOptionalEndpoints() throws Exception {
+        OidcAuthority authority = new OidcAuthority(new URL("https://login.example.com/tenant1/"));
+        when(mockDiscoveryResponse.issuer()).thenReturn("https://login.example.com/tenant1/");
+        String endpoint = "HTTPS://other.example:8443/authorize%20path?existing=value%20with%20spaces";
+        when(mockDiscoveryResponse.authorizationEndpoint()).thenReturn(endpoint);
+        when(mockDiscoveryResponse.deviceCodeEndpoint()).thenReturn(null);
+
+        authority.setAuthorityProperties(mockDiscoveryResponse);
+        assertEquals(endpoint, authority.authorizationEndpoint());
+        assertNull(authority.deviceCodeEndpoint());
+    }
+
+    @Test
+    void publicConstructionRejectsWhitespaceInAuthorizationEndpoint() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse().statusCode(HttpStatus.HTTP_OK)
+                .body("{\"issuer\":\"https://idp.example/tenant/\","
+                        + "\"authorization_endpoint\":\"https://idp.example/sign in page \","
+                        + "\"token_endpoint\":\"https://idp.example/token\"}"));
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> PublicClientApplication.builder("client-id").httpClient(httpClient)
+                        .oidcAuthority("https://idp.example/tenant/").build());
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        assertTrue(exception.getMessage().contains("authorization_endpoint"));
+        assertFalse(exception.getMessage().contains("https://idp.example/sign in page "));
+    }
+
+    @Test
+    void confidentialClientReportsEmptyDeviceAuthorizationEndpoint() throws Exception {
+        IHttpClient httpClient = mock(IHttpClient.class);
+        when(httpClient.send(any(HttpRequest.class))).thenReturn(new HttpResponse().statusCode(HttpStatus.HTTP_OK)
+                .body("{\"issuer\":\"https://idp.example/tenant/\","
+                        + "\"authorization_endpoint\":\"https://idp.example/authorize\","
+                        + "\"token_endpoint\":\"https://idp.example/token\","
+                        + "\"device_authorization_endpoint\":\"\"}"));
+
+        MsalClientException exception = assertThrows(MsalClientException.class,
+                () -> ConfidentialClientApplication.builder("client-id",
+                        ClientCredentialFactory.createFromSecret("test-secret")).httpClient(httpClient)
+                        .oidcAuthority("https://idp.example/tenant/").build());
+        assertEquals(AuthenticationErrorCode.INVALID_ENDPOINT_URI, exception.errorCode());
+        assertTrue(exception.getMessage().contains("device_authorization_endpoint"));
+        assertFalse(exception.getMessage().contains("https://"));
+    }
+
     private static HttpResponse discoveryResponse(String issuer) {
         return new HttpResponse().statusCode(HttpStatus.HTTP_OK).body("{\"issuer\":\"" + issuer + "\","
                 + "\"authorization_endpoint\":\"https://advertised.example/authorize\","

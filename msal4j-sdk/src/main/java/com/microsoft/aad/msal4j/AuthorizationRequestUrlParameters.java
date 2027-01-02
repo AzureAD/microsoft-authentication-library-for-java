@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.MalformedURLException;
+import java.net.URI;
 import java.net.URL;
 import java.util.*;
 
@@ -176,7 +177,17 @@ public class AuthorizationRequestUrlParameters {
                 authorizationCodeEndpoint = authority.authorizationEndpoint();
             }
 
-            String uriString = authorizationCodeEndpoint + "?" +
+            URI endpoint = ParameterValidationUtils.validateEndpointUri(authorizationCodeEndpoint);
+            if (requestParameters != null) {
+                for (String name : StringHelper.parseQueryParameters(endpoint.getRawQuery()).keySet()) {
+                    if (requestParameters.get(name) != null) {
+                        throw new MsalClientException("Authorization endpoint query duplicates a request parameter",
+                                AuthenticationErrorCode.INVALID_ENDPOINT_URI);
+                    }
+                }
+            }
+            String separator = endpoint.getRawQuery() == null ? "?" : "&";
+            String uriString = authorizationCodeEndpoint + separator +
                     StringHelper.serializeQueryParameters(requestParameters);
 
             authorizationRequestUrl = new URL(uriString);
