@@ -114,6 +114,10 @@ Only metadata from a successful discovery response (or developer-supplied `aadIn
 validated; fallback/default entries are tracked in `unvalidatedHosts` and trigger rediscovery when an app with
 authority validation enabled uses that host. If discovery fails for a host that is not a known Microsoft cloud and
 validation is enabled, MSAL throws `authority_validation_failed` instead of falling back.
+For AAD flows, validate the authority before user realm discovery or launching the interactive browser.
+Keep token exchange validation separate: instance-aware responses may select only a known Microsoft cloud.
+Both password and integrated flows use `UserDiscoveryResponse.validatedMetadataUrl` to check WS-Trust
+and HTTPS federation hosts before fetching metadata. The SOAP endpoint must match the metadata host.
 
 ---
 

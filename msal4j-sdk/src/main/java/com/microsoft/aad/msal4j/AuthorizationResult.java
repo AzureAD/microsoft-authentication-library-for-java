@@ -101,8 +101,9 @@ class AuthorizationResult {
         AuthorizationResult result = new AuthorizationResult();
         result.code = queryParameters.get("code");
         result.status = AuthorizationStatus.Success;
-        if (queryParameters.containsKey("cloud_instance_host_name")) {
-            result.environment = queryParameters.get("cloud_instance_host_name");
+        String cloudHost = queryParameters.get("cloud_instance_host_name");
+        if (cloudHost != null && AadInstanceDiscoveryProvider.isKnownHost(cloudHost)) {
+            result.environment = cloudHost;
         }
 
         if (queryParameters.containsKey("state")) {

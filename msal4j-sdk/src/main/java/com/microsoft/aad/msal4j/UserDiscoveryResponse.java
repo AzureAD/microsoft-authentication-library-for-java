@@ -29,6 +29,18 @@ class UserDiscoveryResponse implements JsonSerializable<UserDiscoveryResponse> {
                 && this.accountType.equalsIgnoreCase("Managed");
     }
 
+    String validatedMetadataUrl(String authorityHost) {
+        if (!"WSTrust".equalsIgnoreCase(federationProtocol)) {
+            throw new MsalClientException("Unsupported federation protocol",
+                    AuthenticationErrorCode.USER_REALM_DISCOVERY_FAILED);
+        }
+
+        String expectedHost = StringHelper.isBlank(federationActiveAuthUrl)
+                ? authorityHost : WSTrustRequest.httpsHost(federationActiveAuthUrl);
+        WSTrustRequest.validateEndpoint(federationMetadataUrl, expectedHost);
+        return federationMetadataUrl;
+    }
+
     public static UserDiscoveryResponse fromJson(JsonReader jsonReader) throws IOException {
         UserDiscoveryResponse response = new UserDiscoveryResponse();
         return jsonReader.readObject(reader -> {
